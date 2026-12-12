@@ -18,6 +18,10 @@ Then Settings → Setup guide for the Shortcuts blocker.
 - `app.js`: screens, AI gatekeeper, tasks (photo/video/screen proof, task chat, Live tasks), locks, stats.
 - Task chat: tap a task title (or "Talk to the AI" on a failed proof) to argue it and send extra proof. Live tasks: Start, check in when due, Finish; pay is by verified time.
 - `tests/taskproof-check.js`: browser self-check for task proof (run on a local copy, see the file header).
+- Fitness tab: pick a goal (lose, maintain, gain, eat healthier) for calorie and macro targets; log food by search, barcode scan, or describing it to the AI; log weight for a smoothed trend. Every food you log is saved to My Foods.
+- `foods.json`: built-in food list (about 8,000 foods) made from USDA FoodData Central (public domain) by `tools/build-foods.js`. Rebuild: download the SR Legacy CSV and Foundation Foods JSON from fdc.nal.usda.gov, then `node tools/build-foods.js <sr_csv_folder> <foundation.json>`. Online search and barcodes use Open Food Facts (ODbL, credited in Settings).
+- `lib/`: barcode scanner (zxing-wasm 3.1.9, MIT), loaded only when you scan.
+- `tests/fitness-check.js`: browser self-check for Fitness (same use as the task proof one).
 - `veins.js`: the glowing light background (reacts to how you're doing).
 - `fx.js`: sounds (made in code, no audio files), haptics, hold-to-confirm, rolling digits.
 - Sounds and haptics can be switched off in Settings → Feel. Sounds follow your silent switch.
