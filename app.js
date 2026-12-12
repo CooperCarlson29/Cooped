@@ -502,6 +502,7 @@ function tapTask(id) { if (now() - (FX.swipedAt || 0) > 500) openTaskChat(id); }
 function closeTaskChat() { TC = null; tab = 'tasks'; render(); }
 function taskSend(text) {
   const t = tcTask(), s = String(text ?? $('#tin')?.value ?? '').trim(); if (!t || !s || TC.busy) return;
+  if ($('#tin')) $('#tin').value = '';
   pushMsg(t, { role: 'user', text: s }); TC.card = null; save(); Sfx.play('send');
   return taskTurn();
 }
@@ -1200,10 +1201,12 @@ function afterRender() {
 
 function render() {
   rollover(); checkFocus();
+  const typed = tab === 'task' ? $('#tin')?.value : ''; // re-renders (e.g. coming back to the app) shouldn't eat a half-typed message
   $('#view').innerHTML = { home: homeV, tasks: tasksV, stats: statsV, gate: gateV, task: taskV, settings: settingsV }[tab]();
   document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === tab));
   const tb = $(`#tabs button[data-tab="${tab}"]`), ind = $('#tabs .ind');
   if (ind) { ind.style.opacity = tb ? 1 : 0; if (tb) ind.style.transform = `translateX(${tb.offsetLeft + tb.offsetWidth / 2 - 14}px)`; }
+  if (typed && $('#tin')) $('#tin').value = typed;
   const ch = $('#chat'); if (ch) ch.scrollTop = ch.scrollHeight;
   const fab = $('#fab'); const showFab = tab === 'home' && !lockInfo(); if (fab.hidden === showFab) { fab.hidden = !showFab; if (showFab) { fab.classList.remove('in'); void fab.offsetWidth; fab.classList.add('in'); } }
   afterRender();
@@ -1214,7 +1217,7 @@ function render() {
 $('#fab').innerHTML = `<span class="lk">${ic('lock')}</span><b>Lock in</b>`;
 $('#tabs').insertAdjacentHTML('beforeend', '<i class="ind"></i>');
 document.body.insertAdjacentHTML('beforeend', '<div id="topbar"><b></b></div>');
-addEventListener('scroll', () => { const tb = $('#topbar'); tb.classList.toggle('show', scrollY > 70 && tab !== 'gate'); tb.firstChild.textContent = { home: 'Cooped', tasks: 'Tasks', stats: 'Stats', settings: 'Settings' }[tab] || ''; }, { passive: true });
+addEventListener('scroll', () => { const tb = $('#topbar'); tb.classList.toggle('show', scrollY > 70 && tab !== 'gate' && tab !== 'task'); tb.firstChild.textContent = { home: 'Cooped', tasks: 'Tasks', stats: 'Stats', settings: 'Settings' }[tab] || ''; }, { passive: true });
 document.documentElement.classList.toggle('calm', !!S.settings.calm); if (S.settings.calm) Veins.still(true);
 document.body.classList.add('boot'); setTimeout(() => document.body.classList.remove('boot'), 1700);
 document.querySelectorAll('#tabs button').forEach(b => { b.innerHTML = ic(b.dataset.tab) + '<span>' + b.textContent.replace(/[^A-Za-z]/g, '') + '</span>'; });

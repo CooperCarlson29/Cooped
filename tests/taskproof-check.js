@@ -114,7 +114,15 @@ window.TP = (() => {
     ok(!document.querySelector('#chat .msg.new'), 'reopening a chat does not replay old messages');
     await taskSend('next');
     ok(sent[0].role === 'user', 'request to the AI starts with a user message after trimming');
+    // half-typed text survives a re-render (e.g. coming back to the app), and clears once sent
+    $('#tin').value = 'half typed'; render();
+    ok($('#tin').value === 'half typed', 'typed text kept across re-render');
+    await taskSend(); ok($('#tin').value === '', 'text cleared after sending');
+    // no blank top bar while scrolling the chat
+    const scrolled = () => { document.body.style.paddingBottom = '2000px'; scrollTo(0, 400); dispatchEvent(new Event('scroll')); const s = $('#topbar').classList.contains('show'); scrollTo(0, 0); document.body.style.paddingBottom = ''; dispatchEvent(new Event('scroll')); return s; };
+    ok(!scrolled(), 'no top bar in the task chat');
     closeTaskChat();
+    ok(scrolled(), 'control: top bar still shows on the Tasks tab');
     return 'review ok';
   }
 
