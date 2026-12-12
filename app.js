@@ -376,7 +376,7 @@ async function proveTask(id) {
 function completeTask(t, minutes, feedback, img) {
   const m = Math.max(1, Math.min(60, Math.round(minutes) || 10)), st0 = streak();
   if (t.repeat === 'none') t.done = true; else t.doneDay = dayKey();
-  t.doneAt = now(); t.reward = m; t.before = null; delete t.beforeAt; delete t.chat; delete t.live;
+  t.doneAt = now(); t.reward = m; t.before = null; delete t.beforeAt; delete t.chat; delete t.live; delete t.okN;
   S.bank += m; S.log.push({ title: t.title, cat: t.cat, reward: m, t: now() }); save();
   const st = streak(), mile = st > st0 && MILESTONES.includes(st) ? st : 0, a = active();
   rewardSheet(img, m, feedback, mile, a && !lockInfo()
@@ -480,6 +480,78 @@ function screenProof(title, retry) {
     Sfx.play('success');
   });
 }
+// ---------- task chat: talk a task through with the AI, send proof while doing it, get paid ----------
+// Only text is stored on the task (photos would fill localStorage); each photo becomes the AI's one-line description.
+let TC = null; // { id, p, busy, card, img, seen }
+const tcTask = () => TC && S.tasks.find(x => x.id === TC.id);
+function pushMsg(t, m) { (t.chat ||= []).push(m); if (t.chat.length > 30) t.chat = t.chat.slice(-30); }
+function openTaskChat(id, opener) {
+  const t = S.tasks.find(x => x.id === id); if (!t) return;
+  closeModal(true); TC = { id, p: pickPersona(), busy: false, card: null, seen: 0 }; tab = 'task'; render(); scrollTo(0, 0);
+  if (opener) { pushMsg(t, { role: 'user', text: opener, hidden: true }); save(); return taskTurn(); }
+}
+function tapTask(id) { if (now() - (FX.swipedAt || 0) > 500) openTaskChat(id); }
+function closeTaskChat() { TC = null; tab = 'tasks'; render(); }
+function taskSend(text) {
+  const t = tcTask(), s = String(text ?? $('#tin')?.value ?? '').trim(); if (!t || !s || TC.busy) return;
+  pushMsg(t, { role: 'user', text: s }); TC.card = null; save(); Sfx.play('send');
+  return taskTurn();
+}
+function shotFile(f) {
+  if (now() - f.lastModified > 10 * MIN) return Promise.reject(Error('Screenshot must be from the last 10 minutes.'));
+  return shrink(f, 1024).catch(() => { throw Error('Could not read that screenshot'); });
+}
+function pickShot() {
+  return new Promise((res, rej) => {
+    const i = $('#shot'); i.value = '';
+    i.onchange = () => { const f = i.files[0]; if (!f) return rej(Error('No screenshot picked')); shotFile(f).then(res, rej); };
+    i.click();
+  });
+}
+async function taskPhoto(kind) {
+  const t = tcTask(); if (!t || TC.busy) return;
+  let img; try { img = kind === 'shot' ? await pickShot() : await takePhoto(); } catch (e) { return toast(e.message, 5, 'bad'); }
+  pushMsg(t, { role: 'user', text: kind === 'shot' ? '(Screenshot sent)' : '(Photo sent)', pending: true }); TC.card = null; TC.img = img; save(); Sfx.play('send');
+  return taskTurn(img);
+}
+async function taskTurn(img) {
+  const t = tcTask(); if (!t) return;
+  const tc = TC, L = t.live; tc.busy = true; render();
+  const sys = `You are the proof checker in the screen-time app "Cooped": the user earns screen time by proving real tasks. Personality: ${PERSONAS[tc.p][3] || 'a supportive but firm coach'}. Stay in character. Reply in 1-3 short sentences.
+Task: "${t.title}" (category: ${CATS[t.cat]?.[1] || 'Other'}). Strictness ${S.strict}/5. Now: ${new Date().toLocaleString()}.
+${L ? `LIVE task: started ${time(L.start)}, ${Math.round((now() - L.start) / MIN)} minutes ago (recorded by the app, trust these times). Accepted proofs so far: ${L.proofs.length}${L.proofs.length ? ' at ' + L.proofs.map(p => time(p)).join(', ') : ''}.` : ''}
+Photos accepted in this chat: ${t.okN || 0}.
+Be FAIR to real effort but don't get fooled. Ask for ONE specific, easy proof at a time (action "request", what to show in "ask"), and put a random check gesture in photo requests (like "${MOVES[Math.floor(Math.random() * MOVES.length)]}") so old photos can't be reused. For workouts a photo of a watch or phone showing today's workout summary is good proof. For digital work a photo of the screen is fine.
+When a photo is attached: judge it. saw = one short line describing what it shows. proofOk = true only if it is a real, live photo that supports the task (and shows the gesture you asked for, if any).
+${L ? 'LIVE flow: first ask for a start photo. After accepting a photo mid-task, use action "checkin" with checkInMin (5-60) for when the next check-in should be, based on how long this task should take. When they say they are done, ask for a finish photo, then award, paying by verified time and effort.' : ''}
+NEVER award on words alone: "award" needs at least one accepted photo. Award minutes by real effort: tiny 5, small 10, medium 15-20, big (full workout, 1h homework, deep clean) 30-45, max 60. If the proof is believable but thin, award fewer minutes rather than refusing forever.
+action: "talk" = keep chatting, "request" = ask for a specific proof, "checkin" = schedule the next live check-in, "award" = pay out now.`;
+  const pend = img && [...t.chat].reverse().find(m => m.pending);
+  try {
+    const contents = t.chat.filter(m => !m.err).map(m => ({ role: m.role, parts: [{ text: m.text }] }));
+    if (img) contents.at(-1).parts.push(imgPart(img));
+    const r = await gem(contents, sys, { type: 'OBJECT', properties: { reply: { type: 'STRING' }, saw: { type: 'STRING' }, proofOk: { type: 'BOOLEAN' }, action: { type: 'STRING', enum: ['talk', 'request', 'checkin', 'award'] }, ask: { type: 'STRING' }, checkInMin: { type: 'INTEGER' }, minutes: { type: 'INTEGER' } }, required: ['reply', 'action'] }, !!img);
+    if (pend) {
+      pend.text = `(${pend.text.includes('Screenshot') ? 'Screenshot' : 'Photo'} at ${time(now())}: ${r.saw || 'photo'}${r.proofOk ? '' : '. Not accepted'})`; delete pend.pending;
+      if (r.proofOk) { t.okN = (t.okN || 0) + 1; L?.proofs.push(now()); }
+    }
+    pushMsg(t, { role: 'model', text: r.reply || '…' }); tc.card = null;
+    if (r.action === 'award') { if (t.okN) tc.card = { type: 'award', min: Math.max(1, Math.min(60, r.minutes || 10)) }; else pushMsg(t, { role: 'user', text: '(No minutes yet: send a photo the AI accepts first.)' }); }
+    else if (r.action === 'request' && r.ask) tc.card = { type: 'request', ask: r.ask };
+    else if (r.action === 'checkin' && L) L.due = now() + Math.max(5, Math.min(60, r.checkInMin || 20)) * MIN;
+    Sfx.play(r.proofOk ? 'success' : 'receive');
+  } catch (e) {
+    if (pend) { pend.text = pend.text.slice(0, -1) + ' but could not be checked)'; delete pend.pending; }
+    pushMsg(t, { role: 'model', text: '' + e.message, err: true });
+  }
+  tc.busy = false; tc.img = null; save(); if (TC === tc && tab === 'task') render();
+}
+function taskAward() {
+  const t = tcTask(), c = TC?.card; if (!t || c?.type !== 'award') return;
+  const fb = [...t.chat].reverse().find(m => m.role === 'model' && !m.err)?.text || 'Proven.';
+  TC = null; tab = 'tasks'; render(); completeTask(t, c.min, fb, null);
+}
+
 // Shows the photo with a scanning beam while the AI checks it. Returns the verdict on a pass, or null after showing why it failed.
 async function scanCheck(img, before, title, check, retry, strip, alt = '') {
   modal(`<div class="scan"><div class="shot${before ? ' two' : ''}">${before ? `<figure><img src="${before}" alt=""><figcaption>Before</figcaption></figure>` : ''}<figure class="cur"><img src="${img}" alt=""><i class="line"></i><i class="cnr"></i>${before ? '<figcaption>After</figcaption>' : strip ? `<figcaption>${strip.length} frames</figcaption>` : ''}</figure></div>
@@ -816,7 +888,7 @@ function hideToast(instant) {
   }, { passive: true });
   addEventListener('pointerup', () => {
     if (!row) return; const r = row, a = act, d = dx, was = on; row = null; act = null; if (!was) return;
-    reset(r, a); if (d > 90) proveTask(r.dataset.id); else if (d < -90) delTask(r.dataset.id);
+    reset(r, a); FX.swipedAt = now(); if (d > 90) proveTask(r.dataset.id); else if (d < -90) delTask(r.dataset.id);
   });
   addEventListener('pointercancel', () => { if (row && on) reset(row, act); row = null; act = null; });
 })();
@@ -874,7 +946,7 @@ function taskRow(t, compact) {
   const due = t.due && t.repeat === 'none' ? (t.due < dayKey() ? '<span class="warnt">Overdue</span>' : t.due === dayKey() ? 'Due today' : 'Due ' + new Date(t.due + 'T12:00').toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' })) : '';
   const meta = [CATS[t.cat]?.[1] || 'Other', t.repeat !== 'none' ? REPEAT[t.repeat] : '', due, t.ba ? (t.before ? 'Before photo taken' : 'Before & after') : '', t.proof === 'video' ? 'Video proof' : t.proof === 'screen' ? 'Screen proof' : t.proof === 'live' ? 'Live' : ''].filter(Boolean).join(' · ');
   const btn = t.ba && !t.before ? `<button class="mag sm" onclick="takeBefore('${t.id}')">${ic('camera')}Before</button>` : `<button class="mag sm" onclick="proveTask('${t.id}')">${ic(t.proof === 'video' ? 'video' : t.proof === 'screen' ? 'screen' : 'camera')}${t.proof === 'video' ? 'Record' : 'Prove'}</button>`;
-  return `<div class="item${t.id === FX.newTask ? ' added' : ''}" data-id="${t.id}"><span class="dot c-${t.cat}"></span><span class="main">${esc(t.title)}<span class="meta">${meta}</span></span>
+  return `<div class="item${t.id === FX.newTask ? ' added' : ''}" data-id="${t.id}"><span class="dot c-${t.cat}"></span><span class="main tap" role="button" aria-label="Talk to the AI about ${esc(t.title)}" onclick="tapTask('${t.id}')">${esc(t.title)}<span class="meta">${meta}</span></span>
     <span class="acts">${btn}${compact ? '' : `<button class="icon" aria-label="Delete" onclick="delTask('${t.id}')">${ic('trash')}</button>`}</span></div>`;
 }
 
@@ -957,6 +1029,24 @@ function statsV() {
     <div class="group pad">${FX.reporting ? '<span class="sk line"></span><span class="sk line"></span><span class="sk line"></span><span class="sk line short"></span>' : S.reports.length ? S.reports.slice(0, 3).map(r => `<p class="meta">Week of ${new Date(r.week).toLocaleDateString([], { month: 'short', day: 'numeric' })}</p><p class="report">${esc(r.text)}</p>`).join('') : '<p class="dim">A new report arrives every Monday.</p>'}</div>` : ''}`;
 }
 
+// Chat bubbles shared by the gatekeeper and the task chat. Messages starting with "(" are system notes.
+function chatHTML(all, seen = 0, busy, extra = '') {
+  return `<div id="chat">${all.filter(m => !m.hidden).map((m, i) => { const sys = m.text.startsWith('('), nw = i >= seen, t = sys ? m.text.slice(1, -1) : m.text; return `<div class="msg ${sys ? 'sys' : m.role}${nw ? ' new' : ''}">${nw && m.role === 'model' && !sys ? words(t) : esc(t)}</div>`; }).join('')}${extra}${busy ? '<div class="msg model"><span class="typing"><i></i><i></i><i></i></span></div>' : ''}</div>`;
+}
+function taskV() {
+  const t = tcTask(); if (!t) { TC = null; return tasksV(); }
+  const P = PERSONAS[TC.p], c = TC.card, L = t.live, dis = TC.busy ? 'disabled' : '', msgs = t.chat || [];
+  const meta = L ? `Live · ${fmtM(Math.round((now() - L.start) / MIN))} in${L.due ? ` · check-in ${now() >= L.due ? 'due now' : 'at ' + time(L.due)}` : ''}` : esc(CATS[t.cat]?.[1] || 'Other');
+  const intro = msgs.some(m => !m.hidden) ? '' : `<div class="msg sys">Tell me how it's going, or send a photo of your proof.</div>`;
+  return `<div class="gatehead"><span class="avatar">${P[0]}</span><span class="main"><b>${esc(t.title)}</b><span class="meta">${meta}</span></span></div>
+  ${chatHTML(msgs, TC.seen, TC.busy, intro + (TC.img ? `<div class="msg user shotmsg"><img src="${TC.img}" alt="Your photo"></div>` : ''))}
+  ${c?.type === 'request' ? `<div class="offer"><p class="eyebrow acc">Show this</p><p>${esc(c.ask)}</p><button class="mag wide" onclick="taskPhoto('cam')">${ic('camera')}Take photo</button></div>` : ''}
+  ${c?.type === 'award' ? `<div class="offer"><p class="eyebrow acc">Proven</p><h2 class="num">+<span data-count="${c.min}">${c.min}</span> minutes</h2><button class="mag wide" onclick="taskAward()">${ic('check')}Claim ${c.min} min</button></div>` : ''}
+  ${L && !TC.busy && c?.type !== 'award' ? `<div class="chips"><button class="chip" onclick="taskSend(${arg("I'm done.")})">I'm done</button><button class="chip" onclick="taskSend(${arg('Check-in time.')})">Check in</button></div>` : ''}
+  <div class="composer"><button class="send" aria-label="Take a photo" onclick="taskPhoto('cam')" ${dis}>${ic('camera')}</button><button class="send" aria-label="Send a screenshot" onclick="taskPhoto('shot')" ${dis}>${ic('screen')}</button>
+    <input id="tin" placeholder="Explain or ask…" ${dis} onkeydown="if(event.key==='Enter')taskSend()"><button class="send" aria-label="Send" onclick="taskSend()" ${dis}>${ic('send')}</button></div>
+  <button class="ghost wide" onclick="closeTaskChat()">Back to tasks</button>`;
+}
 function gateV() {
   if (!G) return homeV();
   if (G.phase === 'locked') {
@@ -971,7 +1061,7 @@ function gateV() {
     <button class="mag wide" onclick="cancelGate()">Never mind, back to work</button></div>`;
   const c = G.card, P = PERSONAS[G.p];
   return `<div class="gatehead"><span class="avatar">${P[0]}</span><span class="main"><b>${P[1]}</b><span class="meta">About ${esc(G.app)} · up to ${maxGrant()}m</span></span></div>
-  <div id="chat">${G.msgs.filter(m => !m.hidden).map((m, i) => { const sys = m.text.startsWith('('), nw = i >= (G.seen || 0), t = sys ? m.text.slice(1, -1) : m.text; return `<div class="msg ${sys ? 'sys' : m.role}${nw ? ' new' : ''}">${nw && m.role === 'model' && !sys ? words(t) : esc(t)}</div>`; }).join('')}${G.busy ? '<div class="msg model"><span class="typing"><i></i><i></i><i></i></span></div>' : ''}</div>
+  ${chatHTML(G.msgs, G.seen, G.busy)}
   ${c?.type === 'grant' ? `<div class="offer"><p class="eyebrow acc">Granted</p><h2 class="num"><span data-count="${c.min}">${c.min}</span> minutes</h2><button class="mag wide" onclick="cancelGate()">No thanks, I'm good</button><button class="tint wide" onclick="acceptGrant()">${ic('unlock')}Unlock ${esc(G.app)}</button></div>` : ''}
   ${c?.type === 'challenge' ? `<div class="offer"><p class="eyebrow acc">Challenge · +${c.min}m</p><p>${esc(c.text)}</p><button class="mag wide" onclick="doChallenge()">${ic(c.proof === 'video' ? 'video' : 'camera')}${c.proof === 'video' ? 'Record proof' : 'Prove it'}</button></div>` : ''}
   ${!G.busy && c?.type !== 'grant' && spendable() > 0 ? spendCard() : ''}
@@ -1083,6 +1173,7 @@ function afterRender() {
   FX.lastLock = k;
   if (S.nukeFrom && !S.nukeDone && S.nuclearUntil <= now() && $('#modal').hidden) { S.nukeDone = true; save(); heldTheLine(S.nuclearUntil - S.nukeFrom); }
   if (FX.countIn) { document.querySelectorAll('[data-count]').forEach(el => countUp(el, 0, +el.dataset.count, 900)); FX.countIn = false; }
+  if (TC && tab === 'task') { TC.seen = (tcTask()?.chat || []).filter(m => !m.hidden).length; const oc = $('.offer [data-count]'); if (oc && TC.counted !== TC.card) { TC.counted = TC.card; countUp(oc, 0, +oc.dataset.count, 800); Veins.surge(); haptic('success'); } }
   if (G && tab === 'gate') {
     G.seen = G.msgs.filter(m => !m.hidden).length;
     if (G.shake) { G.shake = false; haptic('warn'); }
@@ -1097,7 +1188,7 @@ function afterRender() {
 
 function render() {
   rollover(); checkFocus();
-  $('#view').innerHTML = { home: homeV, tasks: tasksV, stats: statsV, gate: gateV, settings: settingsV }[tab]();
+  $('#view').innerHTML = { home: homeV, tasks: tasksV, stats: statsV, gate: gateV, task: taskV, settings: settingsV }[tab]();
   document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === tab));
   const tb = $(`#tabs button[data-tab="${tab}"]`), ind = $('#tabs .ind');
   if (ind) { ind.style.opacity = tb ? 1 : 0; if (tb) ind.style.transform = `translateX(${tb.offsetLeft + tb.offsetWidth / 2 - 14}px)`; }
@@ -1115,7 +1206,7 @@ addEventListener('scroll', () => { const tb = $('#topbar'); tb.classList.toggle(
 document.documentElement.classList.toggle('calm', !!S.settings.calm); if (S.settings.calm) Veins.still(true);
 document.body.classList.add('boot'); setTimeout(() => document.body.classList.remove('boot'), 1700);
 document.querySelectorAll('#tabs button').forEach(b => { b.innerHTML = ic(b.dataset.tab) + '<span>' + b.textContent.replace(/[^A-Za-z]/g, '') + '</span>'; });
-document.querySelectorAll('#tabs button').forEach(b => b.onclick = () => { if (tab === 'gate') cancelGate(); go(b.dataset.tab); });
+document.querySelectorAll('#tabs button').forEach(b => b.onclick = () => { if (tab === 'gate') cancelGate(); TC = null; go(b.dataset.tab); });
 setInterval(() => {
   let exp = false;
   document.querySelectorAll('[data-until]').forEach(el => {

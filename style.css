@@ -488,3 +488,8 @@ ol.steps{margin:6px 0 4px;padding-left:20px;font-size:14px;color:var(--tx2);line
 #chat~.offer.spend .chip.on{background:rgba(181,232,106,.18);color:var(--acc);border-color:rgba(181,232,106,.45)}
 .kvs .till{display:block;font-style:normal;font-size:11px;color:var(--tx3);font-family:var(--mono);margin-top:1px}
 #vbar{transition:width .2s}
+
+/* ---------- task chat ---------- */
+.main.tap{cursor:pointer}
+.msg.shotmsg{padding:4px;background:var(--s2)}.msg.shotmsg img{display:block;width:160px;max-width:100%;border-radius:16px}
+.composer .send+.send{margin-left:-2px}
