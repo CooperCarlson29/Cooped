@@ -370,15 +370,19 @@ async function proveTask(id) {
   if (t.proof === 'video' || t.proof === 'screen') { const res = await (t.proof === 'video' ? videoProof(t.title, parseReps(t.title), () => proveTask(id)) : screenProof(t.title, () => proveTask(id))); if (!res) return; ({ v, img } = res); }
   else { try { img = await takePhoto(); } catch (e) { return toast(e.message, 5, 'bad'); } v = await scanCheck(img, t.before, t.title, () => verify(t.title, img, t.before, t.cat, t.beforeAt && Math.round((now() - t.beforeAt) / MIN)), () => proveTask(id), null, `<button class="tint wide" onclick="closeModal(true);useScreen('${id}')">${ic('screen')}It's digital work: use screen proof</button>`); }
   if (!v) return;
-  const m = Math.max(1, Math.min(60, v.minutes || 10)), st0 = streak();
+  completeTask(t, v.minutes || 10, v.feedback, img);
+}
+// Pays out a proven task (photo/video/screen proof or the task chat) and shows the reward.
+function completeTask(t, minutes, feedback, img) {
+  const m = Math.max(1, Math.min(60, Math.round(minutes) || 10)), st0 = streak();
   if (t.repeat === 'none') t.done = true; else t.doneDay = dayKey();
-  t.doneAt = now(); t.reward = m; t.before = null;
+  t.doneAt = now(); t.reward = m; t.before = null; delete t.beforeAt; delete t.chat; delete t.live;
   S.bank += m; S.log.push({ title: t.title, cat: t.cat, reward: m, t: now() }); save();
   const st = streak(), mile = st > st0 && MILESTONES.includes(st) ? st : 0, a = active();
-  rewardSheet(img, m, v.feedback, mile, a && !lockInfo()
+  rewardSheet(img, m, feedback, mile, a && !lockInfo()
     ? `<p class="center dim small">Your ${esc(a.app)} session has ${remaining(a)}m left.</p><button class="mag wide" onclick="closeModal()">Save to bank</button><button class="tint wide" onclick="extend(${m})">Add ${m}m to session now</button>`
     : `<button class="mag wide" onclick="closeModal()">Nice</button>`);
-  collapseRow(id).then(render);
+  collapseRow(t.id).then(render);
 }
 // ---------- video proof ----------
 const MOVES = ['Hold up 1 finger', 'Hold up 2 fingers', 'Hold up 3 fingers', 'Hold up 4 fingers', 'Show an open palm', 'Give a thumbs up', 'Make a peace sign', 'Touch your nose', 'Put a hand on your head', 'Wave at the camera', 'Touch both shoulders'];
