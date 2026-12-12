@@ -89,7 +89,7 @@ window.TP = (() => {
     await taskPhoto('cam');
     ok(t.live.proofs.length === 1 && t.live.due > now(), 'proof logged and check-in scheduled');
     closeTaskChat(); t.live.due = now() - 1; save(); render();
-    const r = row('l1'); ok(/Check in/.test(r) && /Finish/.test(r) && /\bdue\b/.test(r), 'started shows Check in (due) and Finish');
+    const r = row('l1'); ok(/Check in/.test(r) && /\bdue\b/.test(r), 'due check-in shows Check in'); t.live.due = now() + 5 * MIN; render(); ok(/Finish/.test(row('l1')), 'not due shows Finish');
     S = load(); ok(S.tasks[0].live?.start && S.tasks[0].chat?.length, 'live state and chat survive reload');
     await proveTask('l1'); ok(tab === 'task', 'proving a live task opens the chat'); closeTaskChat();
     // fail sheet offers the chat, carrying the verdict

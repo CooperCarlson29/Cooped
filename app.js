@@ -366,9 +366,10 @@ async function takeBefore(id) {
 const MILESTONES = [3, 7, 14, 21, 30, 50, 75, 100, 150, 200, 365];
 async function proveTask(id) {
   const t = S.tasks.find(x => x.id === id); if (!t) return;
-  let img, v;
-  if (t.proof === 'video' || t.proof === 'screen') { const res = await (t.proof === 'video' ? videoProof(t.title, parseReps(t.title), () => proveTask(id)) : screenProof(t.title, () => proveTask(id))); if (!res) return; ({ v, img } = res); }
-  else { try { img = await takePhoto(); } catch (e) { return toast(e.message, 5, 'bad'); } v = await scanCheck(img, t.before, t.title, () => verify(t.title, img, t.before, t.cat, t.beforeAt && Math.round((now() - t.beforeAt) / MIN)), () => proveTask(id), null, `<button class="tint wide" onclick="closeModal(true);useScreen('${id}')">${ic('screen')}It's digital work: use screen proof</button>`); }
+  if (t.proof === 'live') return t.live ? openTaskChat(id, LIVE_DONE) : startLive(id);
+  let img, v; const talk = `<button class="tint wide" onclick="closeModal(true);talkFail('${id}')">Talk to the AI</button>`;
+  if (t.proof === 'video' || t.proof === 'screen') { const res = await (t.proof === 'video' ? videoProof(t.title, parseReps(t.title), () => proveTask(id), talk) : screenProof(t.title, () => proveTask(id), talk)); if (!res) return; ({ v, img } = res); }
+  else { try { img = await takePhoto(); } catch (e) { return toast(e.message, 5, 'bad'); } v = await scanCheck(img, t.before, t.title, () => verify(t.title, img, t.before, t.cat, t.beforeAt && Math.round((now() - t.beforeAt) / MIN)), () => proveTask(id), null, talk + `<button class="tint wide" onclick="closeModal(true);useScreen('${id}')">${ic('screen')}It's digital work: use screen proof</button>`); }
   if (!v) return;
   completeTask(t, v.minutes || 10, v.feedback, img);
 }
@@ -436,14 +437,14 @@ pass = check move seen AND ${reps ? 'count >= required' : 'task clearly done'}. 
   return gem(parts, sys, { type: 'OBJECT', properties: { pass: { type: 'BOOLEAN' }, checkSeen: { type: 'BOOLEAN' }, reps: { type: 'INTEGER' }, feedback: { type: 'STRING' }, minutes: { type: 'INTEGER' } }, required: ['pass', 'checkSeen', 'reps', 'feedback', 'minutes'] }, true);
 }
 // Shows the random check move, records a live clip, then runs the scan. Resolves { v, img } on a pass, null otherwise.
-function videoProof(title, reps, retry) {
+function videoProof(title, reps, retry, alt) {
   const move = MOVES[Math.floor(Math.random() * MOVES.length)];
   return new Promise(resolve => {
     window._rec = async () => {
       let f; try { f = await takeVideo(); } catch (e) { return toast(e.message, 5, 'bad'); }
       modal(`<div class="center"><div class="badge">${ic('video')}</div><h3>Reading your video…</h3><p class="dim small" id="vprog">Pulling out frames for the AI</p><div class="bar"><i id="vbar" style="width:0%"></i></div></div>`, { lock: true });
       let fr; try { fr = await videoFrames(f, (i, n) => { const b = $('#vbar'), t = $('#vprog'); if (b) b.style.width = (i / n * 100) + '%'; if (t) t.textContent = `Frame ${i} of ${n}`; }); } catch (e) { closeModal(); toast(e.message, 5, 'bad'); return resolve(null); }
-      const v = await scanCheck(fr.frames[0], null, title, () => verifyVideo(title, fr, move, reps), retry, fr.frames);
+      const v = await scanCheck(fr.frames[0], null, title, () => verifyVideo(title, fr, move, reps), retry, fr.frames, alt);
       resolve(v ? { v, img: fr.frames[Math.floor(fr.frames.length / 2)] } : null);
     };
     modal(`<div class="center"><div class="badge">${ic('video')}</div><h3>Video proof</h3><p class="dim">${esc(title)}</p></div>
@@ -465,12 +466,12 @@ minutes = effort-based screen time: small 10, medium 15-20, big (1h of homework,
   return gem([{ text: `Task: ${task}` }, imgPart(img)], sys, { type: 'OBJECT', properties: { pass: { type: 'BOOLEAN' }, codeSeen: { type: 'BOOLEAN' }, feedback: { type: 'STRING' }, minutes: { type: 'INTEGER' } }, required: ['pass', 'codeSeen', 'feedback', 'minutes'] }, true);
 }
 // Shows a fresh code, then the user photographs their screen with the work + code. Resolves { v, img } on a pass.
-function screenProof(title, retry) {
+function screenProof(title, retry, alt) {
   const code = newCode();
   return new Promise(resolve => {
     window._snap = async () => {
       let img; try { img = await takePhoto(1400); } catch (e) { return toast(e.message, 5, 'bad'); }
-      const v = await scanCheck(img, null, title, () => verifyScreen(title, img, code), retry);
+      const v = await scanCheck(img, null, title, () => verifyScreen(title, img, code), retry, null, alt);
       resolve(v ? { v, img } : null);
     };
     modal(`<div class="center"><div class="badge">${ic('screen')}</div><h3>Screen proof</h3><p class="dim">${esc(title)}</p></div>
@@ -490,6 +491,13 @@ function openTaskChat(id, opener) {
   closeModal(true); TC = { id, p: pickPersona(), busy: false, card: null, seen: 0 }; tab = 'task'; render(); scrollTo(0, 0);
   if (opener) { pushMsg(t, { role: 'user', text: opener, hidden: true }); save(); return taskTurn(); }
 }
+const LIVE_DONE = "(I'm done. Asking for the finish check.)";
+function startLive(id) {
+  const t = S.tasks.find(x => x.id === id); if (!t) return;
+  t.live = { start: now(), proofs: [] }; delete t.chat; delete t.okN; save();
+  return openTaskChat(id, '(Starting this task now.)');
+}
+function talkFail(id) { return openTaskChat(id, `(My proof was rejected: "${FX.lastFail || 'not enough proof'}". I want to show more.)`); }
 function tapTask(id) { if (now() - (FX.swipedAt || 0) > 500) openTaskChat(id); }
 function closeTaskChat() { TC = null; tab = 'tasks'; render(); }
 function taskSend(text) {
@@ -562,7 +570,7 @@ async function scanCheck(img, before, title, check, retry, strip, alt = '') {
   try { [v] = await Promise.all([check(), sleep(reduced() ? 300 : 1600)]); } catch (e) { err = e; }
   clearInterval(beep);
   if (v?.pass) return v;
-  window._retry = retry; Veins.hurt(); Sfx.play('hurt'); haptic('error');
+  FX.lastFail = err ? err.message : v?.feedback || 'The AI could not confirm it.'; window._retry = retry; Veins.hurt(); Sfx.play('hurt'); haptic('error');
   modal(`<div class="scan fail"><div class="shot"><figure class="cur"><img src="${img}" alt=""><span class="stamp bad">${ic('x')}</span></figure></div></div>
     <div class="center"><h3>${err ? 'Couldn’t check that' : 'Not quite'}</h3><p class="dim">${esc(err ? err.message : v?.feedback || 'The AI could not confirm it.')}</p></div>
     <button class="mag wide" onclick="closeModal(true);_retry()">${ic(strip ? 'video' : 'camera')}${strip ? 'Record again' : 'Retake photo'}</button>${alt}<button class="ghost wide" onclick="closeModal()">Cancel</button>`);
@@ -942,10 +950,13 @@ function ring(p, extra = '') {
   return `<svg class="ring" viewBox="0 0 124 124"><circle cx="62" cy="62" r="${r}" class="trk"/>${v > 0 || extra ? `<circle cx="62" cy="62" r="${r}" class="val" data-c="${c}" ${extra} stroke-dasharray="${c}" stroke-dashoffset="${c * (1 - v)}"/>` : ''}</svg>`;
 }
 
+const liveMeta = t => { const L = t.live; if (!L) return 'Live'; const left = Math.ceil((L.due - now()) / MIN); return `Live · ${fmtM(Math.round((now() - L.start) / MIN))}${L.due ? ` · check-in ${left <= 0 ? 'due' : 'in ' + fmtM(left)}` : ''}`; };
 function taskRow(t, compact) {
   const due = t.due && t.repeat === 'none' ? (t.due < dayKey() ? '<span class="warnt">Overdue</span>' : t.due === dayKey() ? 'Due today' : 'Due ' + new Date(t.due + 'T12:00').toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' })) : '';
-  const meta = [CATS[t.cat]?.[1] || 'Other', t.repeat !== 'none' ? REPEAT[t.repeat] : '', due, t.ba ? (t.before ? 'Before photo taken' : 'Before & after') : '', t.proof === 'video' ? 'Video proof' : t.proof === 'screen' ? 'Screen proof' : t.proof === 'live' ? 'Live' : ''].filter(Boolean).join(' · ');
-  const btn = t.ba && !t.before ? `<button class="mag sm" onclick="takeBefore('${t.id}')">${ic('camera')}Before</button>` : `<button class="mag sm" onclick="proveTask('${t.id}')">${ic(t.proof === 'video' ? 'video' : t.proof === 'screen' ? 'screen' : 'camera')}${t.proof === 'video' ? 'Record' : 'Prove'}</button>`;
+  const meta = [CATS[t.cat]?.[1] || 'Other', t.repeat !== 'none' ? REPEAT[t.repeat] : '', due, t.ba ? (t.before ? 'Before photo taken' : 'Before & after') : '', t.proof === 'video' ? 'Video proof' : t.proof === 'screen' ? 'Screen proof' : t.proof === 'live' ? liveMeta(t) : ''].filter(Boolean).join(' · ');
+  const L = t.live, ldue = L?.due && now() >= L.due;
+  const btn = t.proof === 'live' ? (L ? (ldue ? `<button class="mag sm due" onclick="openTaskChat('${t.id}','(Check-in time.)')">${ic('camera')}Check in</button>` : `<button class="mag sm" onclick="openTaskChat('${t.id}',${arg(LIVE_DONE)})">${ic('check')}Finish</button>`) : `<button class="mag sm" onclick="startLive('${t.id}')">${ic('target')}Start</button>`)
+    : t.ba && !t.before ? `<button class="mag sm" onclick="takeBefore('${t.id}')">${ic('camera')}Before</button>` : `<button class="mag sm" onclick="proveTask('${t.id}')">${ic(t.proof === 'video' ? 'video' : t.proof === 'screen' ? 'screen' : 'camera')}${t.proof === 'video' ? 'Record' : 'Prove'}</button>`;
   return `<div class="item${t.id === FX.newTask ? ' added' : ''}" data-id="${t.id}"><span class="dot c-${t.cat}"></span><span class="main tap" role="button" aria-label="Talk to the AI about ${esc(t.title)}" onclick="tapTask('${t.id}')">${esc(t.title)}<span class="meta">${meta}</span></span>
     <span class="acts">${btn}${compact ? '' : `<button class="icon" aria-label="Delete" onclick="delTask('${t.id}')">${ic('trash')}</button>`}</span></div>`;
 }
