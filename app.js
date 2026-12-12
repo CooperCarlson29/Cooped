@@ -243,9 +243,14 @@ function shrink(f, max) {
     img.onerror = rej; img.src = URL.createObjectURL(f);
   });
 }
-function verify(task, after, before, cat) {
-  const sys = `You verify photo proof for a strict productivity app. Strictness ${S.strict}/5. Be skeptical: fail photos that don't clearly show the task done, photos of screens or of other photos, stock-looking images, or unrelated scenes. ${before ? 'You get a BEFORE and an AFTER photo: they must show the same place and a clear, real improvement.' : ''}
-If it passes, award screen-time minutes by real effort: tiny 5, small 10, medium 15-20, big (full workout, 1h homework, deep clean) 30-45, max 60. feedback: one short, specific sentence in a ${PERSONAS[pickPersona()][3] || 'coach'} voice.`;
+function verify(task, after, before, cat, mins) {
+  // Workouts leave nothing visibly "improved", so their before/after is judged as the start and end of a session.
+  const effort = cat === 'gym' || cat === 'health' || isMove(task);
+  const ba = !before ? '' : effort
+    ? `You get a BEFORE and an AFTER photo: they are the start and end of the session${mins ? `, taken ${mins} minutes apart (recorded by the app, trust this)` : ''}. Pass if they show the same kind of place (gym, field, home workout spot) and believable signs the activity happened (equipment, workout clothes, sweat, a different machine or spot). Do NOT require a visible improvement.`
+    : 'You get a BEFORE and an AFTER photo: they must show the same place and a clear, real improvement.';
+  const sys = `You verify photo proof for a strict productivity app. Strictness ${S.strict}/5. Be skeptical: fail photos that don't clearly show the task done, photos of screens or of other photos, stock-looking images, or unrelated scenes. Exception: for workouts, a photo of a watch or phone showing today's workout summary (duration, calories, heart rate) is valid proof. ${ba}
+If the proof is believable but thin, pass with reduced minutes instead of failing. Award screen-time minutes by real effort: tiny 5, small 10, medium 15-20, big (full workout, 1h homework, deep clean) 30-45, max 60. feedback: one short, specific sentence in a ${PERSONAS[pickPersona()][3] || 'coach'} voice.`;
   const parts = [{ text: `Task: ${task}${cat ? ` (category: ${CATS[cat]?.[1]})` : ''}` }];
   if (before) parts.push({ text: 'BEFORE photo:' }, imgPart(before), { text: 'AFTER photo:' });
   parts.push(imgPart(after));
@@ -356,14 +361,14 @@ function addTask(title, due, cat) {
 }
 async function takeBefore(id) {
   const t = S.tasks.find(x => x.id === id);
-  try { t.before = await takePhoto(640); save(); render(); Sfx.play('success'); toast('Before photo saved. Now go do it.', 3, 'ok'); } catch (e) { toast(e.message, 5, 'bad'); }
+  try { t.before = await takePhoto(640); t.beforeAt = now(); save(); render(); Sfx.play('success'); toast('Before photo saved. Now go do it.', 3, 'ok'); } catch (e) { toast(e.message, 5, 'bad'); }
 }
 const MILESTONES = [3, 7, 14, 21, 30, 50, 75, 100, 150, 200, 365];
 async function proveTask(id) {
   const t = S.tasks.find(x => x.id === id); if (!t) return;
   let img, v;
   if (t.proof === 'video' || t.proof === 'screen') { const res = await (t.proof === 'video' ? videoProof(t.title, parseReps(t.title), () => proveTask(id)) : screenProof(t.title, () => proveTask(id))); if (!res) return; ({ v, img } = res); }
-  else { try { img = await takePhoto(); } catch (e) { return toast(e.message, 5, 'bad'); } v = await scanCheck(img, t.before, t.title, () => verify(t.title, img, t.before, t.cat), () => proveTask(id), null, `<button class="tint wide" onclick="closeModal(true);useScreen('${id}')">${ic('screen')}It's digital work: use screen proof</button>`); }
+  else { try { img = await takePhoto(); } catch (e) { return toast(e.message, 5, 'bad'); } v = await scanCheck(img, t.before, t.title, () => verify(t.title, img, t.before, t.cat, t.beforeAt && Math.round((now() - t.beforeAt) / MIN)), () => proveTask(id), null, `<button class="tint wide" onclick="closeModal(true);useScreen('${id}')">${ic('screen')}It's digital work: use screen proof</button>`); }
   if (!v) return;
   const m = Math.max(1, Math.min(60, v.minutes || 10)), st0 = streak();
   if (t.repeat === 'none') t.done = true; else t.doneDay = dayKey();
@@ -593,7 +598,7 @@ function timeSheet() {
 function openNewTask() { if (FX.taskOpen) return; FX.taskOpen = true; $('.newtask')?.classList.add('open'); }
 function chipPick(el) {
   el.parentNode.querySelectorAll('.chip').forEach(c => c.classList.toggle('on', c === el));
-  if (el.parentNode.id === 'tcats') { const want = el.dataset.v === 'gym' ? 'video' : 'photo'; document.querySelectorAll('#tproof .chip').forEach(c => c.classList.toggle('on', c.dataset.v === want)); }
+  if (el.parentNode.id === 'tcats') { const want = el.dataset.v === 'gym' ? 'live' : 'photo'; document.querySelectorAll('#tproof .chip').forEach(c => c.classList.toggle('on', c.dataset.v === want)); }
 }
 function bestStreak() {
   const days = [...new Set(S.log.filter(l => l.cat !== 'focus').map(l => dayKey(l.t)))].sort(); let best = 0, run = 0, prev = null;
@@ -863,7 +868,7 @@ function ring(p, extra = '') {
 
 function taskRow(t, compact) {
   const due = t.due && t.repeat === 'none' ? (t.due < dayKey() ? '<span class="warnt">Overdue</span>' : t.due === dayKey() ? 'Due today' : 'Due ' + new Date(t.due + 'T12:00').toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' })) : '';
-  const meta = [CATS[t.cat]?.[1] || 'Other', t.repeat !== 'none' ? REPEAT[t.repeat] : '', due, t.ba ? (t.before ? 'Before photo taken' : 'Before & after') : '', t.proof === 'video' ? 'Video proof' : t.proof === 'screen' ? 'Screen proof' : ''].filter(Boolean).join(' · ');
+  const meta = [CATS[t.cat]?.[1] || 'Other', t.repeat !== 'none' ? REPEAT[t.repeat] : '', due, t.ba ? (t.before ? 'Before photo taken' : 'Before & after') : '', t.proof === 'video' ? 'Video proof' : t.proof === 'screen' ? 'Screen proof' : t.proof === 'live' ? 'Live' : ''].filter(Boolean).join(' · ');
   const btn = t.ba && !t.before ? `<button class="mag sm" onclick="takeBefore('${t.id}')">${ic('camera')}Before</button>` : `<button class="mag sm" onclick="proveTask('${t.id}')">${ic(t.proof === 'video' ? 'video' : t.proof === 'screen' ? 'screen' : 'camera')}${t.proof === 'video' ? 'Record' : 'Prove'}</button>`;
   return `<div class="item${t.id === FX.newTask ? ' added' : ''}" data-id="${t.id}"><span class="dot c-${t.cat}"></span><span class="main">${esc(t.title)}<span class="meta">${meta}</span></span>
     <span class="acts">${btn}${compact ? '' : `<button class="icon" aria-label="Delete" onclick="delTask('${t.id}')">${ic('trash')}</button>`}</span></div>`;
@@ -911,7 +916,7 @@ function tasksV() {
     <div class="row"><input id="tt" placeholder="What needs doing?" autocomplete="off" onfocus="openNewTask()" onkeydown="if(event.key==='Enter')addTask()"><button class="mag add" aria-label="Add task" onclick="addTask()">${ic('plus')}</button></div>
     <div class="more"><div>
       <div class="chips" id="tcats">${Object.entries(CATS).map(([k, c], i) => `<button class="chip${i === 0 ? ' on' : ''}" data-v="${k}" onclick="chipPick(this)"><span class="dot c-${k}"></span>${c[1]}</button>`).join('')}</div>
-      <div class="chips" id="tproof"><button class="chip on" data-v="photo" onclick="chipPick(this)">${ic('camera')}Photo</button><button class="chip" data-v="video" onclick="chipPick(this)">${ic('video')}Video</button><button class="chip" data-v="screen" onclick="chipPick(this)">${ic('screen')}Screen</button></div>
+      <div class="chips" id="tproof"><button class="chip on" data-v="photo" onclick="chipPick(this)">${ic('camera')}Photo</button><button class="chip" data-v="video" onclick="chipPick(this)">${ic('video')}Video</button><button class="chip" data-v="screen" onclick="chipPick(this)">${ic('screen')}Screen</button><button class="chip" data-v="live" onclick="chipPick(this)">${ic('target')}Live</button></div>
       <div class="chips" id="trep">${Object.entries(REPEAT).map(([k, r], i) => `<button class="chip${i === 0 ? ' on' : ''}" data-v="${k}" onclick="chipPick(this)">${r}</button>`).join('')}</div>
       <div class="row opts"><label class="due">${ic('cal')}<input id="td" type="date"></label>${swRow('Before & after', '', false, "Hap.fire('select')").replace('class="sw"', 'class="sw" id="tb"')}</div>
     </div></div></div>
