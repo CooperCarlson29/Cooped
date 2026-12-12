@@ -104,10 +104,24 @@ window.TP = (() => {
     return 'live ok';
   }
 
+  async function checkReview() {
+    fresh();
+    // m0 user, m1 model, ...: one more message trims m0, leaving a model message first
+    const chat = Array.from({ length: 30 }, (_, i) => ({ role: i % 2 ? 'model' : 'user', text: 'm' + i }));
+    S.tasks.push(task('rv', 'Essay', 'school', 'photo', { chat })); save();
+    let sent = null; window.gem = async c => { sent = c; return { reply: 'ok', action: 'talk' }; };
+    await openTaskChat('rv');
+    ok(!document.querySelector('#chat .msg.new'), 'reopening a chat does not replay old messages');
+    await taskSend('next');
+    ok(sent[0].role === 'user', 'request to the AI starts with a user message after trimming');
+    closeTaskChat();
+    return 'review ok';
+  }
+
   async function all() {
     const out = [];
-    for (const f of [checkJudge, checkComplete, checkChat, checkLive]) { try { out.push(await f()); } catch (e) { out.push(f.name + ': ' + e.message); } }
+    for (const f of [checkJudge, checkComplete, checkChat, checkLive, checkReview]) { try { out.push(await f()); } catch (e) { out.push(f.name + ': ' + e.message); } }
     fresh(); tab = 'home'; render(); return out;
   }
-  return { checkJudge, checkComplete, checkChat, checkLive, all };
+  return { checkJudge, checkComplete, checkChat, checkLive, checkReview, all };
 })();

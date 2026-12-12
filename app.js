@@ -488,7 +488,7 @@ const tcTask = () => TC && S.tasks.find(x => x.id === TC.id);
 function pushMsg(t, m) { (t.chat ||= []).push(m); if (t.chat.length > 30) t.chat = t.chat.slice(-30); }
 function openTaskChat(id, opener) {
   const t = S.tasks.find(x => x.id === id); if (!t) return;
-  closeModal(true); TC = { id, p: pickPersona(), busy: false, card: null, seen: 0 }; tab = 'task'; render(); scrollTo(0, 0);
+  closeModal(true); TC = { id, p: pickPersona(), busy: false, card: null, seen: (t.chat || []).filter(m => !m.hidden).length }; tab = 'task'; render(); scrollTo(0, 0);
   if (opener) { pushMsg(t, { role: 'user', text: opener, hidden: true }); save(); return taskTurn(); }
 }
 const LIVE_DONE = "(I'm done. Asking for the finish check.)";
@@ -537,6 +537,7 @@ action: "talk" = keep chatting, "request" = ask for a specific proof, "checkin" 
   const pend = img && [...t.chat].reverse().find(m => m.pending);
   try {
     const contents = t.chat.filter(m => !m.err).map(m => ({ role: m.role, parts: [{ text: m.text }] }));
+    while (contents[0]?.role === 'model') contents.shift(); // trimming can leave an AI message first; Gemini wants the user first
     if (img) contents.at(-1).parts.push(imgPart(img));
     const r = await gem(contents, sys, { type: 'OBJECT', properties: { reply: { type: 'STRING' }, saw: { type: 'STRING' }, proofOk: { type: 'BOOLEAN' }, action: { type: 'STRING', enum: ['talk', 'request', 'checkin', 'award'] }, ask: { type: 'STRING' }, checkInMin: { type: 'INTEGER' }, minutes: { type: 'INTEGER' } }, required: ['reply', 'action'] }, !!img);
     if (pend) {

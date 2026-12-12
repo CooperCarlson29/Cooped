@@ -15,7 +15,9 @@ Then Settings → Setup guide for the Shortcuts blocker.
 
 ## What's inside
 - `index.html`, `style.css`: the app shell and design.
-- `app.js`: screens, AI gatekeeper, tasks, locks, stats.
+- `app.js`: screens, AI gatekeeper, tasks (photo/video/screen proof, task chat, Live tasks), locks, stats.
+- Task chat: tap a task title (or "Talk to the AI" on a failed proof) to argue it and send extra proof. Live tasks: Start, check in when due, Finish; pay is by verified time.
+- `tests/taskproof-check.js`: browser self-check for task proof (run on a local copy, see the file header).
 - `veins.js`: the glowing light background (reacts to how you're doing).
 - `fx.js`: sounds (made in code, no audio files), haptics, hold-to-confirm, rolling digits.
 - Sounds and haptics can be switched off in Settings → Feel. Sounds follow your silent switch.
