@@ -25,9 +25,9 @@ const DEF = {
   goals: [], tasks: [], log: [], bank: 0, sessions: [], attempts: [], excuses: [], future: [], schedules: [],
   nuclearUntil: 0, focus: null, focusLog: [], contract: null, strict: 3, reports: [], week: null,
   freeUsed: { day: '', min: 0 }, cal: null, plan: null, bankResetAt: 0, unused: [],
-  fit: { setup: false, units: 'us', sex: 'm', age: 0, heightCm: 0, activity: 1.375, goal: 'maintain', rateKg: 0.5, targets: null, manual: false }, foods: {}, meals: [], weights: [], scans: [],
+  fit: { setup: false, units: 'us', sex: 'm', age: 0, heightCm: 0, activity: 1.375, goal: 'maintain', rateKg: 0.5, targets: null, manual: false, checkDay: null, lastCheck: null, checks: [], incomplete: {}, engine: 'balance' }, foods: {}, meals: [], weights: [], scans: [],
 };
-const fill = s => ({ ...structuredClone(DEF), ...s, settings: { ...DEF.settings, ...s.settings }, profile: { ...DEF.profile, ...s.profile }, fit: { ...DEF.fit, ...s.fit } });
+const fill = s => ({ ...structuredClone(DEF), ...s, settings: { ...DEF.settings, ...s.settings }, profile: { ...DEF.profile, ...s.profile }, fit: { ...structuredClone(DEF.fit), ...s.fit } });
 function load() { try { return fill(JSON.parse(localStorage.getItem(KEY)) || {}); } catch { return structuredClone(DEF); } }
 function save() { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { toast('Storage full: ' + e.message); } }
 let S = load();
@@ -38,7 +38,7 @@ let tab = 'home', G = null, gTok = null, cdTimer = null, ob = 0, draftDays = [0,
 (() => { const cut = now() - 90 * DAY; // prune
   S.sessions = S.sessions.filter(s => s.start > cut); S.attempts = S.attempts.filter(a => a.t > cut);
   S.log = S.log.filter(l => l.t > cut); S.focusLog = S.focusLog.filter(f => f.t > cut);
-  S.meals = S.meals.filter(m => m.t > now() - 365 * DAY);
+  S.meals = S.meals.filter(m => m.t > now() - 365 * DAY); const old = dayKey(now() - 365 * DAY); for (const d in S.fit.incomplete) if (d < old) delete S.fit.incomplete[d];
   S.tasks = S.tasks.filter(t => !t.done || t.doneAt > now() - 30 * DAY); save(); })();
 
 const CATS = { gym: ['🏋️', 'Gym'], school: ['📚', 'School'], chores: ['🧹', 'Chores'], work: ['💼', 'Work'], health: ['🥗', 'Health'], other: ['⭐', 'Other'] };
@@ -1235,10 +1235,11 @@ const fmtW = kg => `${r1(fromKg(kg))} ${wUnit()}`;
 const latestKg = () => S.weights.at(-1)?.kg || 0;
 const mealNow = (h = new Date().getHours()) => h < 11 ? 'breakfast' : h < 16 ? 'lunch' : h < 21 ? 'dinner' : 'snack';
 
-function calcTargets(fit, kg) {
-  const bmr = 10 * kg + 6.25 * fit.heightCm - 5 * fit.age + (fit.sex === 'f' ? -161 : 5);
-  const sign = fit.goal === 'lose' ? -1 : fit.goal === 'gain' ? 1 : 0;
-  const kcal = Math.round(Math.max(fit.sex === 'f' ? 1200 : 1500, bmr * fit.activity + sign * (fit.rateKg || 0) * 7700 / 7));
+const formulaBurn = (fit, kg) => (10 * kg + 6.25 * fit.heightCm - 5 * fit.age + (fit.sex === 'f' ? -161 : 5)) * fit.activity;
+const kcalFloor = fit => fit.sex === 'f' ? 1200 : 1500;
+const goalDelta = fit => (fit.goal === 'lose' ? -1 : fit.goal === 'gain' ? 1 : 0) * (fit.rateKg || 0) * 7700 / 7;
+function calcTargets(fit, kg, burn = formulaBurn(fit, kg)) { return macrosFor(fit, kg, Math.round(Math.max(kcalFloor(fit), burn + goalDelta(fit)))); }
+function macrosFor(fit, kg, kcal) {
   const p = Math.min(250, Math.round(kg * ({ lose: 2, gain: 1.8, maintain: 1.6, healthy: 1.2 }[fit.goal] || 1.6)));
   const f = Math.round(Math.max(kg * 0.8, kcal * 0.25 / 9));
   return { kcal, p, c: Math.max(0, Math.round((kcal - p * 4 - f * 9) / 4)), f, fiber: Math.round(kcal / 1000 * 14) };
@@ -1541,6 +1542,33 @@ function photoAddAll(meal) {
     const id = saveFood({ name: it.name, src: 'photo', n, servings: [[`1 portion (${it.grams} g)`, it.grams]] }); addMeal(id, it.g, meal); kcal += S.meals.at(-1).kcal;
   }
   MP = null; closeModal(); render(); Sfx.play('success'); haptic('success'); toast(`Added ${kcal} kcal`, 2, 'ok');
+}
+
+// ---------- adaptive targets: what you really burn, from what you ate and how your weight trend moved ----------
+const NEED = 'Log at least 7 days and weigh in twice a week apart';
+const addDays = (day, n) => dayKey(new Date(day + 'T12:00').getTime() + n * DAY);
+const daysBetween = (a, b) => Math.round((new Date(b + 'T12:00') - new Date(a + 'T12:00')) / DAY);
+// Logged days only: a day with no meals or marked not complete is unknown, never 0 kcal.
+function adaptData(s = S) {
+  const intake = {};
+  for (const m of s.meals) if (!s.fit.incomplete?.[m.day]) intake[m.day] = (intake[m.day] || 0) + m.kcal;
+  return { fit: s.fit, today: dayKey(), intake, tr: trend(s.weights), wdays: new Set(s.weights.map(w => w.day)) };
+}
+function trendOn(A, day) { let t = null; for (const p of A.tr) { if (p.day > day) break; t = p.t; } return t; }
+// Energy balance: average eaten minus the trend slope in kcal (last 28 logged days, fitted line), blended with the formula until 21 logged days.
+const slope = pts => { const n = pts.length, mx = pts.reduce((a, p) => a + p[0], 0) / n, my = pts.reduce((a, p) => a + p[1], 0) / n; let u = 0, v = 0; for (const [x, y] of pts) { u += (x - mx) * (y - my); v += (x - mx) ** 2; } return v ? u / v : 0; };
+function balanceAt(A, day) {
+  const first = A.tr[0]?.day, kg = trendOn(A, day) ?? A.tr.at(-1)?.t ?? 70, formula = formulaBurn(A.fit, kg), from = addDays(day, -34);
+  const base = { burn: formula, obs: formula, n: 0, enough: false, missing: NEED, clamped: false, formula };
+  if (!first) return base;
+  const ds = Object.keys(A.intake).filter(d => d >= from && d <= day && d >= first).sort().slice(-28);
+  const wd = [...A.wdays].filter(d => d >= from && d <= day).sort(), n = ds.length;
+  if (n < 7 || wd.length < 2 || daysBetween(wd[0], wd.at(-1)) < 7) return { ...base, n };
+  const pts = A.tr.filter(p => p.day >= ds[0] && p.day <= ds.at(-1)).map(p => [daysBetween(ds[0], p.day), p.t]); if (pts.length < 2) return { ...base, n };
+  const rate = slope(pts);
+  const avgIn = ds.reduce((a, d) => a + A.intake[d], 0) / n, raw = avgIn - rate * 7700;
+  const obs = Math.min(formula * 1.35, Math.max(formula * 0.65, raw)), w = Math.min(1, n / 21);
+  return { burn: w * obs + (1 - w) * formula, obs, n, enough: true, missing: '', clamped: obs !== raw, formula };
 }
 
 // ---------- goal setup ----------

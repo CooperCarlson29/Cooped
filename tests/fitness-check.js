@@ -227,10 +227,46 @@ window.FIT = (() => {
     closeModal(true); return 'photo ok';
   }
 
+  // Simulated person: i = 0 is the oldest day. True weight moves by (eaten − burned) / 7700; the scale adds noise.
+  function sim({ days = 56, kg0 = 85, burn = () => 2600, intake = () => 2100, kcalSd = 200, noise = 0.5, seed = 1, skip = () => false, noWeigh = () => false } = {}) {
+    let a = seed >>> 0; const rnd = () => { a = (a + 0x6D2B79F5) >>> 0; let t = a; t = Math.imul(t ^ t >>> 15, t | 1); t ^= t + Math.imul(t ^ t >>> 7, t | 61); return ((t ^ t >>> 14) >>> 0) / 4294967296; };
+    const N = sd => sd * Math.sqrt(-2 * Math.log(rnd() || 1e-9)) * Math.cos(2 * Math.PI * rnd());
+    S.meals = []; S.weights = []; let W = kg0;
+    for (let i = 0; i < days; i++) {
+      const t = now() - (days - 1 - i) * DAY, day = dayKey(t);
+      if (!noWeigh(i)) S.weights.push({ day, kg: Math.round((W + N(noise)) * 100) / 100 });
+      const kcal = skip(i) ? intake(i) : Math.round(intake(i) + N(kcalSd));
+      if (!skip(i)) S.meals.push({ id: 'm' + i, t, day, meal: 'lunch', foodId: 'x', name: 'Sim', g: 100, kcal, p: 0, c: 0, f: 0, fiber: 0 });
+      W += (kcal - burn(i)) / 7700;
+    }
+    save();
+  }
+  async function checkAdapt() {
+    fresh(); setUp();
+    let b = balanceAt(adaptData(), dayKey());
+    ok(!b.enough && b.burn === b.formula && /7 days/.test(b.missing), 'no data: formula + missing note');
+    ok(Object.values(b).every(v => typeof v !== 'number' || isFinite(v)), 'no NaN with one weigh-in');
+    for (const seed of [1, 2, 3]) {
+      sim({ seed }); b = balanceAt(adaptData(), dayKey());
+      ok(b.enough && Math.abs(b.burn - 2600) <= 150, `steady E1 near 2600 (seed ${seed}): ${Math.round(b.burn)}`);
+    }
+    sim({ seed: 1 }); const base = balanceAt(adaptData(), dayKey()).burn;
+    S.meals = S.meals.filter(m => ![3, 9, 15].includes(Math.round((now() - m.t) / DAY)));
+    ok(Math.abs(balanceAt(adaptData(), dayKey()).burn - base) < 60, 'unlogged days excluded, not zero');
+    const d5 = dayKey(now() - 5 * DAY); S.fit.incomplete[d5] = true;
+    ok(!(d5 in adaptData().intake), 'not-complete day excluded');
+    sim({ days: 5 }); ok(!balanceAt(adaptData(), dayKey()).enough, '5 days is not enough');
+    sim({ seed: 1 }); S.meals.forEach(m => m.kcal = 300); b = balanceAt(adaptData(), dayKey()); // under-logging: weight says ~2100 eaten
+    ok(b.clamped && b.burn >= b.formula * 0.65 - 1, 'wild numbers clamped to formula ±35%');
+    ok(calcTargets(S.fit, 80, 2600).kcal === 2050, 'calcTargets with burn override: 2600 − 550');
+    //T2
+    return 'adapt ok';
+  }
+
   async function all() {
     const out = [];
-    for (const f of [checkMath, checkFoods, checkTab, checkScan, checkScore, checkSheet, checkAlt, checkPhoto]) { try { out.push(await f()); } catch (e) { out.push(f.name + ': ' + e.message); } }
+    for (const f of [checkMath, checkFoods, checkTab, checkScan, checkScore, checkSheet, checkAlt, checkPhoto, checkAdapt]) { try { out.push(await f()); } catch (e) { out.push(f.name + ': ' + e.message); } }
     restore(); fresh(); tab = 'home'; render(); return out;
   }
-  return { checkMath, checkFoods, checkTab, checkScan, checkScore, checkSheet, checkAlt, checkPhoto, all };
+  return { checkMath, checkFoods, checkTab, checkScan, checkScore, checkSheet, checkAlt, checkPhoto, checkAdapt, all };
 })();
