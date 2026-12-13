@@ -8,12 +8,14 @@ window.FIT = (() => {
   const realFetch = window.fetch.bind(window);
   const resp = (j, good = true) => ({ ok: good, status: good ? 200 : 404, json: async () => j });
   const BAR = { product_name: 'Test Bar', brands: 'Acme', nutriments: { 'energy-kcal_100g': 250, proteins_100g: 10, carbohydrates_100g: 30, fat_100g: 9, fiber_100g: 3, sugars_100g: 12, sodium_100g: 0.4 }, serving_quantity: 40, serving_size: '1 bar (40 g)' };
-  let fetched = 0, lastOpts = null;
+  let fetched = 0, lastOpts = null, altProducts = [], altIndex = {};
   function stubFetch() {
     fetched = 0;
     window.fetch = async (u, o) => {
       u = String(u); if (!u.includes('openfoodfacts')) return realFetch(u, o);
       fetched++; lastOpts = o;
+      if (u.includes('search.openfoodfacts.org')) { if (altProducts === 'fail') throw TypeError('Failed to fetch'); const list = typeof altProducts === 'function' ? altProducts(u) : altProducts; list.forEach(p => altIndex[p.code] = p); return resp({ hits: list.map(p => ({ code: p.code, product_name: p.product_name })) }); }
+      const pc = u.match(/\/product\/(\d+)\./)?.[1]; if (pc && altIndex[pc]) return resp({ status: 1, product: altIndex[pc] });
       if (u.includes('/product/123456789012.')) return resp({ status: 0 }, false);
       if (u.includes('/product/0123456789012.')) return resp({ status: 1, product: BAR });
       if (u.includes('/product/111.')) return resp({ status: 1, product: { product_name: 'No kcal', nutriments: {} } });
@@ -181,10 +183,39 @@ window.FIT = (() => {
     return 'sheet ok';
   }
 
+  async function checkAlt() {
+    fresh(); setUp(); stubFetch(); await loadAdditives();
+    const good = { 'energy-kcal_100g': 359, 'energy-kj_100g': 1521, sugars_100g: 3.5, 'saturated-fat_100g': 0.5, fat_100g: 2, sodium_100g: 0.004, fiber_100g: 3, proteins_100g: 13 };
+    const bad = { 'energy-kcal_100g': 481, sugars_100g: 51.8, 'saturated-fat_100g': 7.9, fat_100g: 22.5, sodium_100g: 0.25, proteins_100g: 8.6 };
+    const prod = (code, name, n, extra = {}) => ({ code, product_name: name, brands: 'Acme', categories_tags: ['en:snacks', 'en:bars'], nutriments: n, additives_tags: [], labels_tags: [], ...extra });
+    altProducts = [prod('1', 'Good A', good), prod('2', 'Good B', good, { labels_tags: ['en:organic'] }), prod('3', 'Good C', good), prod('4', 'Good D', good), prod('5', 'Good E', good), prod('6', 'Good F', good),
+      prod('7', 'Worse', bad), prod('777', 'Current', bad), prod('8', 'Good A', good)];
+    try {
+      const cur = offFood(prod('777', 'Current', bad), '777'), cs = healthScore(cur).score;
+      const alts = await offAlternatives(cur, cs);
+      ok(alts.length === 5, 'max 5 alternatives, got ' + alts.length);
+      const sc = alts.map(a => healthScore(a).score); ok(sc.every((s, i) => s >= cs + 10 && (!i || s <= sc[i - 1])), 'better by 10+, sorted best first: ' + sc);
+      ok(alts[0].name === 'Good B' && !alts.some(a => a.code === '777' || a.name === 'Worse'), 'organic best first, current and worse left out');
+      ok(new Set(alts.map(a => a.name)).size === alts.length, 'no duplicate names');
+      const n = fetched; await offAlternatives(cur, cs); ok(fetched === n, 'alternatives cached');
+      await productSheet(cur); await new Promise(r => setTimeout(r, 50)); ok(/Better choices/.test($('#alts')?.textContent) && $('#alts .sc'), 'sheet shows better choices with dots');
+      altProducts = 'fail'; const cur2 = offFood(prod('778', 'Other', bad, { categories_tags: ['en:cookies'] }), '778');
+      await productSheet(cur2); await new Promise(r => setTimeout(r, 50)); ok(/Couldn.t load alternatives/.test($('#alts').textContent) && /Retry/.test($('#alts').textContent), 'failed search shows retry');
+      altProducts = [prod('9', 'Worse 2', bad, { categories_tags: ['en:candies'] })]; const cur3 = offFood(prod('779', 'Best', good, { categories_tags: ['en:candies'] }), '779');
+      await productSheet(cur3); await new Promise(r => setTimeout(r, 50)); ok(/no better choices/i.test($('#alts').textContent), 'nothing better shows a message');
+      altProducts = u => u.includes('en%3Arare-bars') ? [] : u.includes('en%3Abars') ? [prod('11', 'Broad Good', good)] : [];
+      const narrow = offFood(prod('780', 'Narrow', bad, { categories_tags: ['en:snacks', 'en:bars', 'en:rare-bars'] }), '780');
+      const na = await offAlternatives(narrow, healthScore(narrow).score); ok(na.length === 1 && na[0].name === 'Broad Good', 'narrow category falls back to the broader one');
+      await productSheet(usdaFood({ name: 'Bananas, raw', v: [89, 1.1, 22.8, 0.3, 2.6, 12.2, 1], por: [], cat: 9 })); ok(!$('#alts'), 'USDA food has no alternatives section');
+      closeModal(true);
+    } finally { restore(); }
+    return 'alt ok';
+  }
+
   async function all() {
     const out = [];
-    for (const f of [checkMath, checkFoods, checkTab, checkScan, checkScore, checkSheet]) { try { out.push(await f()); } catch (e) { out.push(f.name + ': ' + e.message); } }
+    for (const f of [checkMath, checkFoods, checkTab, checkScan, checkScore, checkSheet, checkAlt]) { try { out.push(await f()); } catch (e) { out.push(f.name + ': ' + e.message); } }
     restore(); fresh(); tab = 'home'; render(); return out;
   }
-  return { checkMath, checkFoods, checkTab, checkScan, checkScore, checkSheet, all };
+  return { checkMath, checkFoods, checkTab, checkScan, checkScore, checkSheet, checkAlt, all };
 })();

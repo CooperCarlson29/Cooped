@@ -1301,7 +1301,7 @@ function offFood(p, code) {
     n: { kcal: Math.round(+kcal), p: g('proteins'), c: g('carbohydrates'), f: g('fat'), fiber: g('fiber'), sugar: g('sugars'), satfat: g('saturated-fat'), na: Math.round((+n.sodium_100g || 0) * 1000), ...(n['energy-kj_100g'] != null ? { kj: +n['energy-kj_100g'] } : {}) },
     servings: +p.serving_quantity > 0 ? [[String(p.serving_size || '1 serving').slice(0, 40), +p.serving_quantity]] : [],
     cat: offCatOf(tags), redMeat: RED_TAGS.some(t => tags.includes(t)), fv: +(n['fruits-vegetables-legumes-estimate-from-ingredients_100g'] ?? n['fruits-vegetables-nuts-estimate-from-ingredients_100g'] ?? 0) || 0,
-    additives: addCodes(p.additives_tags), organic: (p.labels_tags || []).some(l => ORGANIC_TAGS.includes(l)), offCat: tags.at(-1) || '', img: p.image_front_small_url || '', nova: p.nova_group || 0, sv: 2 };
+    additives: addCodes(p.additives_tags), organic: (p.labels_tags || []).some(l => ORGANIC_TAGS.includes(l)), offCat: tags.at(-1) || '', offCats: tags.slice(-2).reverse(), img: p.image_front_small_url || '', nova: p.nova_group || 0, sv: 2 };
 }
 async function offGet(url) { try { return await fetch(url, { signal: AbortSignal.timeout(10000) }); } catch { throw Error("Can't reach the food database. Check your internet."); } }
 async function offProduct(code) {
@@ -1451,7 +1451,7 @@ async function productSheet(x) {
     ${h.adds.length ? `<div class="sec"><span>Additives</span></div><div class="group">${h.adds.map(a => `<button class="item fpick" onclick="addInfo('${a.code}')"><span class="main">${a.code.toUpperCase()} · ${esc(a.name)}<span class="meta">${RISK[a.risk][0]}</span></span><i class="dot ${RISK[a.risk][1]}"></i></button>`).join('')}</div>` : ''}
     ${f.offCat ? '<div id="alts"></div>' : ''}` : `<p class="dim">${why}</p>`}
     <button class="mag wide" onclick="amountSheet(PF)">${ic('plus')}Add to diary</button><button class="ghost wide" onclick="closeModal()">Close</button>`);
-  if (h && f.offCat && typeof loadAlts === 'function') loadAlts(f, h.score);
+  if (h && f.offCat) loadAlts(f, h.score);
 }
 function addInfo(code) {
   const a = healthScore(PF).adds.find(x => x.code === code); if (!a) return;
@@ -1464,6 +1464,35 @@ function scansSheet() {
     <button class="ghost wide" onclick="closeModal()">Close</button>`);
 }
 function delScan(code) { S.scans = S.scans.filter(s => s.code !== code); save(); scansSheet(); }
+
+// ---------- better alternatives: same Open Food Facts category, scored with our own formula ----------
+const ALTS = {}; let ALT_LIST = [];
+async function offAlternatives(f, cur) {
+  const key = f.code || f.name; if (ALTS[key]) return ALTS[key];
+  // Open Food Facts' search service (the old search needs an account under load) finds candidates by best nutrition; full product reads give additives and labels for our score.
+  const get = async (cat, us) => {
+    const r = await offGet(`https://search.openfoodfacts.org/search?q=${encodeURIComponent(`categories:"${cat}"${us ? ' AND countries:"en:united-states"' : ''}`)}&sort_by=nutriscore_score&page_size=16&fields=code,product_name`);
+    if (!r.ok) throw Error('busy');
+    const codes = [...new Set(((await r.json()).hits || []).map(h => h.code).filter(c => c && c !== f.code))].slice(0, 12);
+    return (await Promise.all(codes.map(c => offProduct(c).catch(() => null)))).filter(Boolean);
+  };
+  const seen = new Set([f.name.toLowerCase()]), out = [], cats = f.offCats?.length ? f.offCats : [f.offCat]; let any = false;
+  const take = prods => { for (const x of prods) {
+    any = true; if (x.code === f.code || seen.has(x.name.toLowerCase())) continue;
+    const h = healthScore(x); if (h && h.score >= cur + 10) { seen.add(x.name.toLowerCase()); out.push([h.score, x]); }
+  } };
+  for (const c of cats) { take(await get(c, true)); if (out.length >= 3) break; } // most specific category first, broader if it finds too few
+  if (!any) take(await get(cats[0], false)); // no US products at all: search anywhere
+  return ALTS[key] = out.sort((a, b) => b[0] - a[0]).slice(0, 5).map(r => r[1]);
+}
+async function loadAlts(f, score) {
+  const head = '<div class="sec"><span>Better choices</span></div>', el = () => PF === f && $('#alts');
+  if (!el()) return; el().innerHTML = head + `<div class="group">${skel(2)}</div>`;
+  try {
+    const alts = await offAlternatives(f, score); if (!el()) return; ALT_LIST = alts;
+    el().innerHTML = head + (alts.length ? `<div class="group">${alts.map((a, i) => `<button class="item fpick" onclick="productSheet(ALT_LIST[${i}])">${a.img ? `<img class="thumb" src="${esc(a.img)}" alt="" referrerpolicy="no-referrer">` : ''}<span class="main">${esc(a.name)}<span class="meta">${esc(a.brand || '')}</span></span>${scoreDot(a)}</button>`).join('')}</div>` : '<p class="dim small">No better choices found in this category.</p>');
+  } catch { if (el()) el().innerHTML = head + `<p class="dim small">Couldn’t load alternatives. <button class="link" onclick="loadAlts(PF, ${score})">Retry</button></p>`; }
+}
 
 // ---------- goal setup ----------
 const chipsOf = (id, opts, on) => `<div class="chips" id="${id}">${opts.map(([v, l]) => `<button class="chip${String(v) === String(on) ? ' on' : ''}" data-v="${v}" onclick="chipPick(this)">${l}</button>`).join('')}</div>`;
