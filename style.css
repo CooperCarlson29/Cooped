@@ -511,3 +511,4 @@ ol.steps{margin:6px 0 4px;padding-left:20px;font-size:14px;color:var(--tx2);line
 .dotbtn{background:none;padding:4px;margin:0;flex:none}
 .thumb{width:40px;height:40px;border-radius:8px;object-fit:contain;background:#fff;margin-right:10px;flex:none}
 .gin{width:72px;flex:none;text-align:right;margin:0 6px;padding:8px}
+.bchart{width:100%;height:72px;margin:8px 0}.bchart .band{fill:var(--acc);opacity:.18}.bchart polyline{fill:none;stroke:var(--acc);stroke-width:2;stroke-linecap:round;stroke-linejoin:round}

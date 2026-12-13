@@ -1833,6 +1833,13 @@ function weightChart(tr) {
   const all = pts.flatMap(p => [p.kg, p.t]), lo = Math.min(...all), hi = Math.max(...all), span = hi - lo || 1, X = i => 4 + i / (pts.length - 1) * 292, Y = v => 66 - (v - lo) / span * 58;
   return `<svg class="wchart" viewBox="0 0 300 72" aria-hidden="true">${pts.map((p, i) => `<circle cx="${X(i)}" cy="${Y(p.kg)}" r="2"/>`).join('')}<polyline points="${pts.map((p, i) => `${X(i)},${Y(p.t)}`).join(' ')}"/></svg>`;
 }
+// Energy balance line over the tracking model's ± band, last 30 days.
+function burnChart(ser) {
+  if (ser.length < 2) return '';
+  const all = ser.flatMap(p => [p.e1, p.e2 - p.sd, p.e2 + p.sd]), lo = Math.min(...all), hi = Math.max(...all), span = hi - lo || 1, X = i => 4 + i / (ser.length - 1) * 292, Y = v => 66 - (v - lo) / span * 58;
+  const band = [...ser.map((p, i) => `${X(i)},${Y(p.e2 + p.sd)}`), ...ser.map((p, i) => `${X(i)},${Y(p.e2 - p.sd)}`).reverse()].join(' ');
+  return `<svg class="bchart" viewBox="0 0 300 72" aria-hidden="true"><polygon class="band" points="${band}"/><polyline points="${ser.map((p, i) => `${X(i)},${Y(p.e1)}`).join(' ')}"/></svg>`;
+}
 function fitV() {
   const F = S.fit; if (!ADDS && F.setup) loadAdditives().then(drawResults).catch(() => {}); // score dots need additive risks
   if (!F.setup) return `<header class="top"><h1>Fitness</h1></header>
@@ -1851,11 +1858,18 @@ function fitV() {
   ${today.length ? `<p class="foot"><button class="link" onclick="toggleIncomplete(dayKey())">${F.incomplete[dayKey()] ? 'Day marked not complete · Undo' : 'Mark day not complete'}</button></p>` : '<p class="foot">Nothing logged today. Search, scan a barcode, or describe what you ate.</p>'}
   <div class="sec"><span>Weight</span><button class="link" onclick="weightSheet()">${ic('plus')}Log</button></div>
   <div class="group pad">${tr.length ? `<div class="hrow"><span><b class="num">${fmtW(tr.at(-1).t)}</b> <span class="dim">trend</span></span><span class="meta">${tr.length > 1 ? `${rate <= 0 ? '↓' : '↑'} ${r1(Math.abs(fromKg(rate)))} ${wUnit()}/week` : 'Log a few days to see your trend'}</span></div>${weightChart(tr)}<p class="meta">Last weigh-in ${fmtW(tr.at(-1).kg)}</p>` : '<p class="dim">Log your weight most mornings. The trend smooths out water weight.</p>'}</div>
+  ${burnHTML()}
   <div class="sec"><span>Goal</span><button class="link" onclick="fitSetup()">Edit</button></div>
   <div class="group pad"><div class="hrow"><span>${esc(GOALS[F.goal])}${F.rateKg && (F.goal === 'lose' || F.goal === 'gain') ? ` · ${r1(fromKg(F.rateKg))} ${wUnit()}/week` : ''}</span><button class="link" onclick="editTargets()">Targets</button></div>
     <p class="meta">${T.kcal} kcal · P ${T.p} g · C ${T.c} g · F ${T.f} g · Fiber ${T.fiber} g${F.manual ? ' · custom' : ''}</p></div>`;
 }
 
+function burnHTML() {
+  const A = adaptData(), ks = kalman(A), k = burnNow(A);
+  return `<div class="sec"><span>Calories burned</span>${k.enough ? '<button class="link" onclick="checkinSheet()">Check-in</button>' : ''}</div>
+  <div class="group pad"><div class="hrow"><span><b class="num">${r10(k.burn).toLocaleString()}</b> kcal/day <span class="dim">± ${r10(k.sd)}</span></span><span class="meta">${k.engine === 'filter' ? 'Tracking model' : 'Energy balance'}</span></div>
+    ${A.tr.length ? burnChart(burnSeries(A, Math.min(30, daysBetween(A.tr[0].day, A.today) + 1), ks)) : ''}<p class="meta">${k.enough ? 'From what you logged and your weight trend.' : esc(k.missing) + '. Until then this is the formula estimate.'}</p></div>`;
+}
 function fitCard() {
   const T = S.fit.targets, d = dayTotals(dayKey()), left = T.kcal - Math.round(d.kcal);
   return `<button class="banner" onclick="go('fitness')"><span><b class="num">${Math.abs(left)} kcal ${left >= 0 ? 'left' : 'over'}</b><span class="meta">Protein ${Math.round(d.p)}/${T.p} g · ${checkinDue() ? 'Check-in ready' : S.meals.filter(m => m.day === dayKey()).length ? 'Tap to log more' : 'Log your first meal'}</span></span>${ic('chev')}</button>`;

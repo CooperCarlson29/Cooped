@@ -311,10 +311,20 @@ window.FIT = (() => {
     go('fitness'); return 'checkin ok';
   }
 
+  async function checkBurnUI() {
+    fresh(); setUp(); go('fitness'); let t = $('#view').textContent;
+    ok(/Calories burned/.test(t) && /7 days/.test(t) && !/NaN|undefined/.test(t), 'new user: formula burn + note, no NaN');
+    sim({ seed: 1 }); render(); t = $('#view').textContent;
+    ok(/\d,?\d{3} ?kcal\/day/.test(t) && /± \d/.test(t) && $('.bchart polyline') && $('.bchart .band') && !/NaN/.test($('.bchart').outerHTML), 'burn number, range and chart');
+    sim({ seed: 1, days: 3 }); render(); ok(($('.bchart polyline')?.getAttribute('points') || '').split(' ').length === 3, 'chart starts at the first weigh-in');
+    S.fit.engine = 'filter'; render(); ok(/Tracking model/.test($('#view').textContent), 'engine label follows choice');
+    return 'burn ui ok';
+  }
+
   async function all() {
     const out = [];
-    for (const f of [checkMath, checkFoods, checkTab, checkScan, checkScore, checkSheet, checkAlt, checkPhoto, checkAdapt, checkCheckin]) { try { out.push(await f()); } catch (e) { out.push(f.name + ': ' + e.message); } }
+    for (const f of [checkMath, checkFoods, checkTab, checkScan, checkScore, checkSheet, checkAlt, checkPhoto, checkAdapt, checkCheckin, checkBurnUI]) { try { out.push(await f()); } catch (e) { out.push(f.name + ': ' + e.message); } }
     restore(); fresh(); tab = 'home'; render(); return out;
   }
-  return { checkMath, checkFoods, checkTab, checkScan, checkScore, checkSheet, checkAlt, checkPhoto, checkAdapt, checkCheckin, all };
+  return { checkMath, checkFoods, checkTab, checkScan, checkScore, checkSheet, checkAlt, checkPhoto, checkAdapt, checkCheckin, checkBurnUI, all };
 })();
