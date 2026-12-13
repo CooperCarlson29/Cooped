@@ -212,10 +212,25 @@ window.FIT = (() => {
     return 'alt ok';
   }
 
+  async function checkPhoto() {
+    fresh(); setUp(); window.takePhoto = async () => IMG; let vis = null, calls = 0; const sent = [];
+    window.gem = async (parts, sys, schema, vision) => { calls++; vis = vision; sent.push(JSON.stringify(parts.filter(p => p.text))); return { items: [{ name: 'Rice', grams: 200, kcal: 260, p: 5, c: 56, f: 1, fiber: 1 }, { name: 'Chicken', grams: 150, kcal: 248, p: 46, c: 0, f: 5, fiber: 0 }] }; };
+    await mealPhoto(); ok(vis === true && $('#modal').textContent.includes('Rice') && $('#modal').textContent.includes('Chicken'), 'photo lists the items (vision check)');
+    photoGrams(0, 100); ok(/130 kcal/.test($('#pm-0').textContent), 'editing grams scales macros: ' + $('#pm-0').textContent);
+    photoGrams(1, ''); photoAddAll('lunch');
+    ok(S.meals.length === 1 && S.meals[0].kcal === 130 && S.meals[0].meal === 'lunch', 'only items with grams are logged');
+    ok(Object.values(S.foods).some(f => f.src === 'photo' && f.name === 'Rice' && f.n.kcal === 130), 'saved to My Foods per 100 g');
+    await mealPhoto(); $('#pnote').value = 'cooked in butter'; await photoFix(); ok(calls === 3 && sent.at(-1).includes('butter'), 'fix with a note re-asks with the note');
+    photoDel(0); ok(!$('#modal').textContent.includes('Rice') && $('#modal').textContent.includes('Chicken'), 'item removed from the list');
+    window.gem = async () => ({ items: [] }); await mealPhoto(); ok(/describe it instead/i.test($('#modal').textContent), 'no food found offers describing it');
+    window.gem = async () => { throw Error('Daily AI limit reached'); }; await mealPhoto(); ok(/limit/i.test($('#modal').textContent) && /describe it instead/i.test($('#modal').textContent), 'AI error shows the reason');
+    closeModal(true); return 'photo ok';
+  }
+
   async function all() {
     const out = [];
-    for (const f of [checkMath, checkFoods, checkTab, checkScan, checkScore, checkSheet, checkAlt]) { try { out.push(await f()); } catch (e) { out.push(f.name + ': ' + e.message); } }
+    for (const f of [checkMath, checkFoods, checkTab, checkScan, checkScore, checkSheet, checkAlt, checkPhoto]) { try { out.push(await f()); } catch (e) { out.push(f.name + ': ' + e.message); } }
     restore(); fresh(); tab = 'home'; render(); return out;
   }
-  return { checkMath, checkFoods, checkTab, checkScan, checkScore, checkSheet, checkAlt, all };
+  return { checkMath, checkFoods, checkTab, checkScan, checkScore, checkSheet, checkAlt, checkPhoto, all };
 })();

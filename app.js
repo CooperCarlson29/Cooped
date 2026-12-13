@@ -1494,6 +1494,55 @@ async function loadAlts(f, score) {
   } catch { if (el()) el().innerHTML = head + `<p class="dim small">Couldn’t load alternatives. <button class="link" onclick="loadAlts(PF, ${score})">Retry</button></p>`; }
 }
 
+// ---------- meal photos: one vision check lists the foods with grams; the user fixes them before logging ----------
+let MP = null; // { img, items: [{ name, grams, g, kcal, p, c, f, fiber }] }
+async function photoItems(img, note) {
+  const r = await gem([{ text: 'Meal photo:' }, imgPart(img), ...(note ? [{ text: 'Correction from the user: ' + note }] : [])],
+    'You estimate nutrition from a photo of a meal. List each separate food you can see with a short name, the grams on the plate, and kcal, protein p, carbs c, fat f and fiber in grams for that amount. Judge portion size from the plate, utensils and hands. Include cooking oil and sauces you can see. Be realistic, not optimistic. If the user adds a correction, follow it. If there is no food, return an empty list.',
+    { type: 'OBJECT', properties: { items: { type: 'ARRAY', items: { type: 'OBJECT', properties: { name: { type: 'STRING' }, grams: NUM, kcal: NUM, p: NUM, c: NUM, f: NUM, fiber: NUM }, required: ['name', 'grams', 'kcal', 'p', 'c', 'f'] } } }, required: ['items'] }, true);
+  return (r.items || []).filter(i => +i.grams > 0).map(i => ({ ...i, name: String(i.name).slice(0, 60), grams: Math.round(i.grams), g: Math.round(i.grams) }));
+}
+const photoMacros = it => { const k = (+it.g || 0) / it.grams, v = x => Math.round((+it[x] || 0) * k); return { kcal: v('kcal'), p: v('p'), c: v('c'), f: v('f') }; };
+async function mealPhoto() {
+  let img; try { img = await takePhoto(1280); } catch (e) { return e?.message && toast(e.message, 4, 'bad'); }
+  MP = { img, items: [] }; await photoRun();
+}
+async function photoRun(note) {
+  modal(`<div class="center"><div class="badge">${ic('camera')}</div><h3>Looking at your meal…</h3><p class="dim small">This uses one AI photo check.</p></div>`, { lock: true });
+  try { MP.items = await photoItems(MP.img, note); } catch (e) { return photoFail(e.message || 'The AI couldn’t check that photo.'); }
+  if (!MP.items.length) return photoFail('No food found in that photo.');
+  photoReview();
+}
+function photoFail(msg) {
+  modal(`<div class="center"><h3>Couldn’t estimate it</h3><p class="dim">${esc(msg)}</p></div>
+    <button class="mag wide" onclick="closeModal();go('fitness');setTimeout(()=>$('#fq')?.focus(),300)">${ic('spark')}Describe it instead</button><button class="ghost wide" onclick="closeModal()">Cancel</button>`);
+}
+function photoReview() {
+  modal(`<h3>Your meal</h3><p class="dim small">AI estimate. Fix the grams if they look off.</p>
+    <div class="group">${MP.items.map((it, i) => `<div class="item"><span class="main">${esc(it.name)}<span class="meta num" id="pm-${i}"></span></span><input class="gin" type="number" inputmode="decimal" value="${it.g}" aria-label="Grams of ${esc(it.name)}" oninput="photoGrams(${i},this.value)"><span class="dim small">g</span><span class="acts"><button class="icon" aria-label="Remove ${esc(it.name)}" onclick="photoDel(${i})">${ic('x')}</button></span></div>`).join('')}</div>
+    <p class="amtp num" id="ptot"></p>${chipsOf('pmeal', Object.entries(MEALS), mealNow())}
+    <button class="mag wide" onclick="photoAddAll(chipVal('pmeal'))">${ic('plus')}Add all</button>
+    <div class="row"><input id="pnote" placeholder="Fix with a note, e.g. cooked in butter"><button class="ghost" onclick="photoFix()">Fix</button></div>
+    <button class="ghost wide" onclick="closeModal()">Cancel</button>`);
+  MP.items.forEach((_, i) => photoGrams(i, MP.items[i].g));
+}
+function photoGrams(i, v) {
+  const it = MP.items[i]; if (!it) return; it.g = +v || 0;
+  const m = photoMacros(it), el = $('#pm-' + i); if (el) el.textContent = `${m.kcal} kcal · P ${m.p} · C ${m.c} · F ${m.f}`;
+  const t = MP.items.reduce((a, x) => a + photoMacros(x).kcal, 0), tt = $('#ptot'); if (tt) tt.innerHTML = `Total <b>${t}</b> kcal`;
+}
+function photoDel(i) { MP.items.splice(i, 1); MP.items.length ? photoReview() : closeModal(); }
+async function photoFix() { const note = $('#pnote')?.value.trim(); if (!note) return toast('Type what to fix', 2, 'bad'); await photoRun(note); }
+function photoAddAll(meal) {
+  const keep = MP.items.filter(it => it.g > 0); if (!keep.length) return toast('Enter grams for at least one item', 3, 'bad');
+  let kcal = 0;
+  for (const it of keep) {
+    const k = 100 / it.grams, n = {}; ['kcal', 'p', 'c', 'f', 'fiber'].forEach(x => n[x] = r1((+it[x] || 0) * k));
+    const id = saveFood({ name: it.name, src: 'photo', n, servings: [[`1 portion (${it.grams} g)`, it.grams]] }); addMeal(id, it.g, meal); kcal += S.meals.at(-1).kcal;
+  }
+  MP = null; closeModal(); render(); Sfx.play('success'); haptic('success'); toast(`Added ${kcal} kcal`, 2, 'ok');
+}
+
 // ---------- goal setup ----------
 const chipsOf = (id, opts, on) => `<div class="chips" id="${id}">${opts.map(([v, l]) => `<button class="chip${String(v) === String(on) ? ' on' : ''}" data-v="${v}" onclick="chipPick(this)">${l}</button>`).join('')}</div>`;
 const chipVal = id => $(`#${id} .on`)?.dataset.v;
@@ -1660,7 +1709,7 @@ function weightChart(tr) {
   return `<svg class="wchart" viewBox="0 0 300 72" aria-hidden="true">${pts.map((p, i) => `<circle cx="${X(i)}" cy="${Y(p.kg)}" r="2"/>`).join('')}<polyline points="${pts.map((p, i) => `${X(i)},${Y(p.t)}`).join(' ')}"/></svg>`;
 }
 function fitV() {
-  const F = S.fit;
+  const F = S.fit; if (!ADDS && F.setup) loadAdditives().then(drawResults).catch(() => {}); // score dots need additive risks
   if (!F.setup) return `<header class="top"><h1>Fitness</h1></header>
     <button class="empty cta" onclick="fitSetup()">${ic('plus')}Set up your goal<span class="meta">Calories and macros for what you want: lose fat, maintain, gain, or eat healthier.</span></button>
     <p class="foot">Log food from a big food database, by barcode, or just describe it to the AI.</p>`;
@@ -1670,7 +1719,7 @@ function fitV() {
   return `<header class="top"><div><p class="eyebrow">${esc(GOALS[F.goal])}</p><h1>Fitness</h1></div></header>
   <section class="hero"><div class="ringwrap" role="button" aria-label="Edit targets" onclick="editTargets()">${ring(d.kcal / T.kcal * 100)}<div class="ringlbl"><b class="num">${Math.abs(left)}</b><span>${left >= 0 ? 'kcal left' : 'kcal over'}</span></div></div>
     <div class="kvs fbars">${healthy ? bar('Protein', d.p, T.p) + bar('Fiber', d.fiber, T.fiber) + bar('Carbs', d.c, T.c) + bar('Fat', d.f, T.f) : bar('Protein', d.p, T.p) + bar('Carbs', d.c, T.c) + bar('Fat', d.f, T.f) + bar('Fiber', d.fiber, T.fiber)}</div></section>
-  <div class="group pad"><div class="row"><input id="fq" placeholder="Search foods or describe a meal" autocomplete="off" value="${esc(FS.q)}" oninput="foodSearch(this.value)"><button class="mag add" aria-label="Scan a barcode" onclick="openScanner()">${ic('scan')}</button></div>${S.scans.length ? `<button class="link" onclick="scansSheet()">${ic('clock')}Scan history</button>` : ''}</div>
+  <div class="group pad"><div class="row"><input id="fq" placeholder="Search foods or describe a meal" autocomplete="off" value="${esc(FS.q)}" oninput="foodSearch(this.value)"><button class="tint add" aria-label="Photo of a meal" onclick="mealPhoto()">${ic('camera')}</button><button class="mag add" aria-label="Scan a barcode" onclick="openScanner()">${ic('scan')}</button></div>${S.scans.length ? `<button class="link" onclick="scansSheet()">${ic('clock')}Scan history</button>` : ''}</div>
   <div id="fres">${resultsHTML()}</div>
   ${Object.entries(MEALS).map(([k, l]) => { const ms = today.filter(m => m.meal === k); return ms.length ? `<div class="sec"><span>${l}</span><span class="num dim">${ms.reduce((a, m) => a + m.kcal, 0)} kcal</span></div><div class="group">${ms.map(m => `<div class="item" data-meal="${m.id}"><span class="main">${esc(m.name)}<span class="meta">${m.g} g · ${m.kcal} kcal · P ${m.p} · C ${m.c} · F ${m.f}</span></span><span class="acts"><button class="icon" aria-label="Remove ${esc(m.name)}" onclick="delMeal('${m.id}')">${ic('trash')}</button></span></div>`).join('')}</div>` : ''; }).join('')}
   ${today.length ? '' : '<p class="foot">Nothing logged today. Search, scan a barcode, or describe what you ate.</p>'}
