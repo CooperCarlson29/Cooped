@@ -43,18 +43,20 @@ const label = (amount, unit, desc, mod) => {
   return [n, u, desc || mod].filter(Boolean).join(' ').replace(/\bRACC\b/g, 'serving').replace(/\s+/g, ' ').trim().slice(0, 40);
 };
 const everyday = l => /\bmedium\b|^1 large$/i.test(l) ? 3 : /\b(medium|large|serving|slice|piece|each|fillet|breast|cup)\b/i.test(l) ? (/\b(medium|serving|slice|large)\b/i.test(l) ? 2 : 1) : 0; // keep the portions people actually eat first
-function finish(name, vals, prio, portions) {
+function finish(name, vals, prio, portions, cat) {
   name = name.replace(/ \(Includes foods for USDA's Food Distribution Program\)/i, '');
   const v = vals.map(x => x ? round(x[0]) : null);
   if (v[0] == null) return null; // no calories: skip
   const out = [name.slice(0, 120), v, portions.filter(p => p[1] > 0).sort((x, y) => everyday(y[0]) - everyday(x[0])).slice(0, 3).map(([l, g]) => [l, round(g)])];
+  out.push(cat || 0); // USDA food category id: the app derives the health score category from it
   if (STAPLES.has(name)) out.push(1);
   return out;
 }
 
 (async () => {
   const foods = new Map(); // fdc_id -> { name, vals, portions }
-  await eachRow('food.csv', r => foods.set(r.fdc_id, { name: r.description, vals: Array(NUT.length).fill(null), portions: [] }));
+  await eachRow('food.csv', r => foods.set(r.fdc_id, { name: r.description, cat: +r.food_category_id, vals: Array(NUT.length).fill(null), portions: [] }));
+  const catIds = new Map(); await eachRow('food_category.csv', r => catIds.set(r.description, +r.id));
   const units = new Map(); await eachRow('measure_unit.csv', r => units.set(r.id, r.name));
   await eachRow('food_nutrient.csv', r => {
     const f = foods.get(r.fdc_id), pos = idPos.get(+r.nutrient_id); if (!f || !pos || r.amount === '') return;
@@ -62,14 +64,14 @@ function finish(name, vals, prio, portions) {
   });
   await eachRow('food_portion.csv', r => { const f = foods.get(r.fdc_id); if (f) f.portions.push([label(r.amount, units.get(r.measure_unit_id), r.portion_description, r.modifier), +r.gram_weight]); });
   const list = [];
-  for (const f of foods.values()) { const x = finish(f.name, f.vals, 0, f.portions); if (x) list.push(x); }
+  for (const f of foods.values()) { const x = finish(f.name, f.vals, 0, f.portions, f.cat); if (x) list.push(x); }
   const fnd = JSON.parse(fs.readFileSync(foundationFile, 'utf8')).FoundationFoods || [];
   let nf = 0;
   for (const f of fnd) {
     const vals = Array(NUT.length).fill(null);
     for (const n of f.foodNutrients || []) { const pos = idPos.get(n.nutrient?.id); if (!pos || n.amount == null) continue; const [i, prio] = pos; if (!vals[i] || prio < vals[i][1]) vals[i] = [n.amount, prio]; }
     const portions = (f.foodPortions || []).map(p => [label(p.amount, p.measureUnit?.name, p.portionDescription, p.modifier), p.gramWeight]);
-    const x = finish(f.description, vals, 0, portions); if (x) { list.push(x); nf++; }
+    const x = finish(f.description, vals, 0, portions, catIds.get(f.foodCategory?.description)); if (x) { list.push(x); nf++; }
   }
   const seen = new Set(), uniq = list.reverse().filter(x => { const k = x[0].toLowerCase(); return !seen.has(k) && seen.add(k); }); // Foundation (added last) wins over SR Legacy
   uniq.sort((a, b) => a[0].length - b[0].length); list.length = 0; list.push(...uniq);

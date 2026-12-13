@@ -124,10 +124,44 @@ window.FIT = (() => {
     return 'scan ok';
   }
 
+  // Nutri-Score fixtures: real Open Food Facts products, expected points/grades are OFF's own 2023 nutriscore_score.
+  async function checkScore() {
+    fresh(); const ADD = await loadAdditives();
+    const P = (name, cats, n, add = [], labels = []) => offFood({ product_name: name, categories_tags: cats, additives_tags: add, labels_tags: labels, nutriments: n }, '1');
+    const coke = P('Coca-Cola', ['en:beverages', 'en:carbonated-drinks', 'en:sodas', 'en:colas'], { 'energy-kcal_100g': 44, 'energy-kj_100g': 185, sugars_100g: 10.9, 'saturated-fat_100g': 0, fat_100g: 0, sodium_100g: 0, proteins_100g: 0 }, ['en:e150d']);
+    const snick = P('Snickers', ['en:snacks', 'en:bars', 'en:candy-chocolate-bars'], { 'energy-kcal_100g': 481, 'energy-kj_100g': 2018, sugars_100g: 51.8, 'saturated-fat_100g': 7.9, fat_100g: 22.5, sodium_100g: 0.2515, fiber_100g: 4.3, proteins_100g: 8.6, 'fruits-vegetables-legumes-estimate-from-ingredients_100g': 0 }, ['en:e322', 'en:e322i']);
+    const nut = P('Nutella', ['en:spreads', 'en:hazelnut-spreads', 'en:confectionary-based-spreads'], { 'energy-kcal_100g': 539, 'energy-kj_100g': 2252, sugars_100g: 56.3, 'saturated-fat_100g': 10.6, fat_100g: 30.9, sodium_100g: 0.0428, fiber_100g: 0, proteins_100g: 6.3 }, ['en:e322']);
+    const spag = P('Spaghetti', ['en:pastas', 'en:spaghetti', 'en:dry-durum-wheat-pasta'], { 'energy-kcal_100g': 359, 'energy-kj_100g': 1521, sugars_100g: 3.5, 'saturated-fat_100g': 0.5, fat_100g: 2, sodium_100g: 0.004, fiber_100g: 3, proteins_100g: 13 });
+    const mues = P('Muesli', ['en:breakfast-cereals', 'en:mueslis-with-fruits'], { 'energy-kcal_100g': 352, 'energy-kj_100g': 1485, sugars_100g: 14, 'saturated-fat_100g': 0.9, fat_100g: 5.8, sodium_100g: 0.012, fiber_100g: 10, proteins_100g: 11, 'fruits-vegetables-legumes-estimate-from-ingredients_100g': 23 }, [], ['en:organic', 'en:eu-organic']);
+    const crue = P('Cruesly', ['en:breakfast-cereals', 'en:cereals-with-nuts'], { 'energy-kcal_100g': 462, 'energy-kj_100g': 1913, sugars_100g: 12, 'saturated-fat_100g': 2, fat_100g: 19, sodium_100g: 0, fiber_100g: 10, proteins_100g: 8.5, 'fruits-vegetables-legumes-estimate-from-ingredients_100g': 0, 'fruits-vegetables-nuts-estimate-from-ingredients_100g': 10.7 });
+    for (const [f, pts, g] of [[coke, 12, 'e'], [snick, 29, 'e'], [nut, 31, 'e'], [spag, 0, 'a'], [mues, -2, 'a'], [crue, 1, 'b']]) {
+      const ns = nutriScore(f); ok(ns && ns.points === pts && ns.grade === g, `${f.name} Nutri-Score ${pts}/${g}, got ${ns?.points}/${ns?.grade}`);
+    }
+    ok(scoreCat(coke) === 'drink' && scoreCat(crue) === 'general', 'categories: cola is a drink, nut cereal is general');
+    const water = P('Spring water', ['en:beverages', 'en:waters', 'en:spring-waters'], { 'energy-kcal_100g': 0, sugars_100g: 0, sodium_100g: 0 });
+    let h = healthScore(water); ok(nutriScore(water).grade === 'a' && h.score === 90, 'water: A and 90, got ' + h?.score);
+    h = healthScore(mues); ok(h.organic === 10 && h.label === 'Excellent' && h.score >= 75, 'organic muesli excellent: ' + h.score);
+    h = healthScore({ ...spag, additives: ['e250'] }); ok(h.score <= 49 && h.additives === 0 && h.adds[0].risk === 3, 'high-risk additive caps at 49: ' + h.score);
+    ok(healthScore({ ...spag, additives: ['e211'] }).additives === 15 && healthScore({ ...spag, additives: ['e211', 'e471'] }).additives === 9, 'additive points 30-15-6');
+    ok(healthScore(snick).adds.length === 1, 'additive sub-codes (e322i) fold into their base code');
+    ok(healthScore({ name: 'Burrito', src: 'ai', n: { kcal: 200, p: 10, c: 20, f: 8 } }) === null, 'AI estimates get no score');
+    const bare = offFood({ product_name: 'Plain thing', nutriments: { 'energy-kcal_100g': 100 } }, '2');
+    ok(scoreCat(bare) === 'general' && healthScore(bare)?.score >= 0, 'product without categories or additives still scores');
+    const sp = healthScore(spag); ok(sp.positives.some(x => x.k === 'sugars' && x.q === 'Low' && x.cls === 'ex'), 'low sugar listed as a positive');
+    ok(sp.positives.some(x => x.k === 'protein' && x.q === 'Excellent amount'), 'protein: Excellent amount');
+    const dfood = { name: 'D food', src: 'off', organic: true, additives: [], n: { kcal: 500, sugar: 20, satfat: 3, na: 0, p: 0, fiber: 0 } };
+    ok(nutriScore(dfood).grade === 'd' && healthScore(dfood).score === 49, 'Nutri-Score D caps the total at 49, got ' + healthScore(dfood).score);
+    ok(healthScore(snick).negatives[0].k === 'sugars' && healthScore(snick).negatives[0].cls === 'bad' && healthScore(snick).negatives[0].q === 'Too sugary', 'Snickers: sugar is the worst negative');
+    const apple = usdaFood({ name: 'Apples, raw, with skin', v: [52, 0.26, 13.8, 0.17, 2.4, 10.4, 1], por: [], cat: 9 });
+    ok(apple.fv === 100 && healthScore(apple).limited && healthScore(apple).label === 'Excellent', 'USDA apple: fruit 100%, nutrition-only, excellent');
+    const tea = usdaFood({ name: 'Alcoholic beverage, beer, regular, all', v: [43], por: [], cat: 28 }); ok(healthScore(tea) === null, 'alcohol gets no score');
+    return 'score ok';
+  }
+
   async function all() {
     const out = [];
-    for (const f of [checkMath, checkFoods, checkTab, checkScan]) { try { out.push(await f()); } catch (e) { out.push(f.name + ': ' + e.message); } }
+    for (const f of [checkMath, checkFoods, checkTab, checkScan, checkScore]) { try { out.push(await f()); } catch (e) { out.push(f.name + ': ' + e.message); } }
     restore(); fresh(); tab = 'home'; render(); return out;
   }
-  return { checkMath, checkFoods, checkTab, checkScan, all };
+  return { checkMath, checkFoods, checkTab, checkScan, checkScore, all };
 })();

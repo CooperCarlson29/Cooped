@@ -1226,7 +1226,7 @@ const FOOD_KEYS = ['kcal', 'p', 'c', 'f', 'fiber', 'sugar', 'na', 'satfat', 'cho
 const MEALS = { breakfast: 'Breakfast', lunch: 'Lunch', dinner: 'Dinner', snack: 'Snacks' };
 const ACTIVITY = [[1.2, 'Mostly sitting'], [1.375, 'Light: 1-3 workouts a week'], [1.55, 'Moderate: 3-5 a week'], [1.725, 'Very active: 6-7 a week'], [1.9, 'Athlete or physical job']];
 const GOALS = { lose: 'Lose fat', maintain: 'Maintain', gain: 'Gain / build muscle', healthy: 'Eat healthier' };
-const SRC = { usda: 'USDA', off: 'Open Food Facts', ai: 'AI estimate', label: 'From label', custom: 'Custom' };
+const SRC = { usda: 'USDA', off: 'Open Food Facts', ai: 'AI estimate', photo: 'Photo estimate', label: 'From label', custom: 'Custom' };
 const LB = 2.20462, r1 = v => Math.round(v * 10) / 10;
 const toKg = v => S.fit.units === 'us' ? v / LB : v;
 const fromKg = kg => S.fit.units === 'us' ? kg * LB : kg;
@@ -1259,10 +1259,13 @@ function weekRate(ws) {
 let FOODS = null, foodsP = null;
 function loadFoods() {
   return foodsP ||= fetch('foods.json').then(r => { if (!r.ok) throw Error('Could not load the food list'); return r.json(); })
-    .then(d => FOODS = d.foods.map(([name, v, por, st]) => ({ name, lc: name.toLowerCase(), v, por, st })))
+    .then(d => FOODS = d.foods.map(([name, v, por, cat, st]) => ({ name, lc: name.toLowerCase(), v, por, cat, st })))
     .catch(e => { foodsP = null; throw e; });
 }
-const usdaFood = x => ({ name: x.name, src: 'usda', n: Object.fromEntries(FOOD_KEYS.map((k, i) => [k, x.v[i]]).filter(e => e[1] != null)), servings: x.por });
+// USDA category ids (foods.json 4th field) decide the score category: 14 drinks, 28 alcohol, 4/12 fats and nuts, 1 dairy (cheese by name), 10/13/17 red meat, 9/11/16 fruit, veg, legumes.
+const usdaCat = (id, name) => id === 28 ? 'alcohol' : id === 14 ? (/^beverages, water|^water\b/i.test(name) ? 'water' : 'drink') : id === 4 || id === 12 ? 'fat' : id === 1 && /^cheese/i.test(name) ? 'cheese' : 'general';
+const usdaFood = x => ({ name: x.name, src: 'usda', n: Object.fromEntries(FOOD_KEYS.map((k, i) => [k, x.v[i]]).filter(e => e[1] != null)), servings: x.por || [],
+  cat: usdaCat(x.cat, x.name), redMeat: [10, 13, 17].includes(x.cat), fv: [9, 11, 16].includes(x.cat) ? 100 : 0 });
 // Every query word must appear; whole words and names that start with the first word rank higher, shorter names win ties.
 function matchScore(lc, words) {
   let s = 0;
@@ -1289,14 +1292,16 @@ function searchMine(q, max = 8) {
   const w = qWords(q); if (!w.length) return [];
   return Object.values(S.foods).map(f => [matchScore(`${f.name} ${f.brand || ''}`.toLowerCase(), w) + Math.min(3, (f.used || 0) / 3), f]).filter(r => r[0] >= 0).sort((a, b) => b[0] - a[0]).slice(0, max).map(r => r[1]);
 }
-const OFF = 'https://world.openfoodfacts.org', OFF_FIELDS = 'code,product_name,brands,nutriments,serving_size,serving_quantity';
+const OFF = 'https://world.openfoodfacts.org', OFF_FIELDS = 'code,product_name,brands,nutriments,serving_size,serving_quantity,additives_tags,labels_tags,categories_tags,image_front_small_url,nova_group';
 function offFood(p, code) {
   const n = p?.nutriments || {}, kcal = n['energy-kcal_100g'] ?? (n.energy_100g != null ? n.energy_100g / 4.184 : null);
   if (kcal == null || kcal === '' || !p.product_name) return null;
-  const g = k => r1(+n[k + '_100g'] || 0);
+  const g = k => r1(+n[k + '_100g'] || 0), tags = p.categories_tags || [];
   return { name: String(p.product_name).trim().slice(0, 80), brand: String(p.brands || '').split(',')[0].trim(), code: code || p.code, src: 'off',
-    n: { kcal: Math.round(+kcal), p: g('proteins'), c: g('carbohydrates'), f: g('fat'), fiber: g('fiber'), sugar: g('sugars'), satfat: g('saturated-fat'), na: Math.round((+n.sodium_100g || 0) * 1000) },
-    servings: +p.serving_quantity > 0 ? [[String(p.serving_size || '1 serving').slice(0, 40), +p.serving_quantity]] : [] };
+    n: { kcal: Math.round(+kcal), p: g('proteins'), c: g('carbohydrates'), f: g('fat'), fiber: g('fiber'), sugar: g('sugars'), satfat: g('saturated-fat'), na: Math.round((+n.sodium_100g || 0) * 1000), ...(n['energy-kj_100g'] != null ? { kj: +n['energy-kj_100g'] } : {}) },
+    servings: +p.serving_quantity > 0 ? [[String(p.serving_size || '1 serving').slice(0, 40), +p.serving_quantity]] : [],
+    cat: offCatOf(tags), redMeat: RED_TAGS.some(t => tags.includes(t)), fv: +(n['fruits-vegetables-legumes-estimate-from-ingredients_100g'] ?? n['fruits-vegetables-nuts-estimate-from-ingredients_100g'] ?? 0) || 0,
+    additives: addCodes(p.additives_tags), organic: (p.labels_tags || []).some(l => ORGANIC_TAGS.includes(l)), offCat: tags.at(-1) || '', img: p.image_front_small_url || '', nova: p.nova_group || 0, sv: 2 };
 }
 async function offGet(url) { try { return await fetch(url, { signal: AbortSignal.timeout(10000) }); } catch { throw Error("Can't reach the food database. Check your internet."); } }
 async function offProduct(code) {
@@ -1322,11 +1327,12 @@ async function aiFoods(text) {
   });
 }
 async function labelFood(img, code) {
-  const r = await gem([{ text: 'Nutrition label photo:' }, imgPart(img)], 'Read this nutrition facts label. Return the product name if visible (otherwise a short description), the serving size in grams (servingG), and per-serving kcal, protein p, carbs c, fat f, fiber and sugar in grams, and sodium na in mg. If it is not a readable nutrition label, return servingG 0.',
-    { type: 'OBJECT', properties: { name: { type: 'STRING' }, servingG: NUM, kcal: NUM, p: NUM, c: NUM, f: NUM, fiber: NUM, sugar: NUM, na: NUM }, required: ['servingG', 'kcal', 'p', 'c', 'f'] }, true);
+  const r = await gem([{ text: 'Nutrition label photo:' }, imgPart(img)], 'Read this nutrition facts label. Return the product name if visible (otherwise a short description), the serving size in grams (servingG), and per-serving kcal, protein p, carbs c, fat f, saturated fat satfat, fiber and sugar in grams, and sodium na in mg. Also give cat: drink for beverages, fat for oils, butter, nuts, seeds and nut butters, cheese for cheese, else general. If an ingredients list is visible set ingredients true and list every additive as an E-number in additives (convert names, e.g. sodium nitrite to E250); otherwise ingredients false. If it is not a readable nutrition label, return servingG 0.',
+    { type: 'OBJECT', properties: { name: { type: 'STRING' }, servingG: NUM, kcal: NUM, p: NUM, c: NUM, f: NUM, satfat: NUM, fiber: NUM, sugar: NUM, na: NUM, cat: { type: 'STRING', enum: ['general', 'drink', 'fat', 'cheese'] }, ingredients: { type: 'BOOLEAN' }, additives: { type: 'ARRAY', items: { type: 'STRING' } } }, required: ['servingG', 'kcal', 'p', 'c', 'f'] }, true);
   if (!(+r.servingG > 0) || r.kcal == null) throw Error("Couldn't read that label. Try again with the whole label in frame.");
-  const k = 100 / r.servingG, n = {}; ['kcal', 'p', 'c', 'f', 'fiber', 'sugar', 'na'].forEach(x => n[x] = r1((+r[x] || 0) * k));
-  return { name: String(r.name || 'Scanned product').slice(0, 80), code, src: 'label', n, servings: [[`1 serving (${Math.round(r.servingG)} g)`, Math.round(r.servingG)]] };
+  const k = 100 / r.servingG, n = {}; ['kcal', 'p', 'c', 'f', 'satfat', 'fiber', 'sugar', 'na'].forEach(x => n[x] = r1((+r[x] || 0) * k));
+  return { name: String(r.name || 'Scanned product').slice(0, 80), code, src: 'label', n, servings: [[`1 serving (${Math.round(r.servingG)} g)`, Math.round(r.servingG)]],
+    cat: ['general', 'drink', 'fat', 'cheese'].includes(r.cat) ? r.cat : 'general', ing: !!r.ingredients, additives: addCodes(r.additives), sv: 2 };
 }
 // Saves to My Foods: same barcode (or same name from the same source) updates one entry, and numbers the user edited are kept.
 function saveFood(f) {
@@ -1348,6 +1354,80 @@ function logWeight(kg, quiet) {
   S.weights = S.weights.filter(w => w.day !== dayKey()); S.weights.push({ day: dayKey(), kg: Math.round(kg * 100) / 100 });
   S.weights.sort((a, b) => a.day < b.day ? -1 : 1); save();
   if (!quiet) { closeModal(); render(); toast(`Logged ${fmtW(kg)}`, 2, 'ok'); }
+}
+
+// ---------- health score: 60% Nutri-Score (2023 algorithm), 30% additives, 10% organic; a high-risk additive caps it at 49 ----------
+// Thresholds match Open Food Facts' Nutriscore.pm (2023). Points = how many thresholds the value is above.
+const NS = {
+  energy: [335, 670, 1005, 1340, 1675, 2010, 2345, 2680, 3015, 3350], energyD: [30, 90, 150, 210, 240, 270, 300, 330, 360, 390], energySat: [120, 240, 360, 480, 600, 720, 840, 960, 1080, 1200],
+  sugars: [3.4, 6.8, 10, 14, 17, 20, 24, 27, 31, 34, 37, 41, 44, 48, 51], sugarsD: [0.5, 2, 3.5, 5, 6, 7, 8, 9, 10, 11],
+  satfat: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], satRatio: [10, 16, 22, 28, 34, 40, 46, 52, 58, 64], salt: Array.from({ length: 20 }, (_, i) => r1((i + 1) * 0.2)),
+  fv: [40, 60, 80, 80, 80], fvD: [40, 40, 60, 60, 80, 80], fiber: [3.0, 4.1, 5.2, 6.3, 7.4], protein: [2.4, 4.8, 7.2, 9.6, 12, 14, 17], proteinD: [1.2, 1.5, 1.8, 2.1, 2.4, 2.7, 3.0],
+};
+const nsPts = (v, t) => t.filter(x => v > x).length;
+const SWEETENERS = ['e950', 'e951', 'e952', 'e954', 'e955', 'e960', 'e961', 'e962', 'e969'];
+const FAT_TAGS = ['en:fats', 'en:vegetable-oils', 'en:olive-oils', 'en:butters', 'en:margarines', 'en:nuts', 'en:seeds', 'en:nut-butters', 'en:peanut-butters'];
+const RED_TAGS = ['en:beef', 'en:pork', 'en:lamb', 'en:veal', 'en:red-meats', 'en:beef-meat', 'en:pork-meat', 'en:lamb-meat'];
+const ORGANIC_TAGS = ['en:organic', 'en:usda-organic', 'en:eu-organic'];
+function offCatOf(tags) {
+  const has = t => tags.includes(t);
+  return has('en:alcoholic-beverages') ? 'alcohol' : has('en:waters') && !has('en:flavored-waters') ? 'water' : has('en:beverages') || has('en:milks') || has('en:plant-based-milks') ? 'drink'
+    : has('en:cheeses') ? 'cheese' : FAT_TAGS.some(has) ? 'fat' : 'general';
+}
+const addCodes = tags => [...new Set((tags || []).map(t => String(t).toLowerCase().replace(/^[a-z]{2}:/, '').replace(/\s|-/g, '')).filter(t => /^e\d{3,4}[a-z]?$/.test(t)))];
+const scoreCat = f => f.cat || 'general';
+function nutriScore(f) {
+  const n = f.n || {}, cat = scoreCat(f);
+  if (n.kcal == null || cat === 'alcohol' || f.src === 'ai' || f.src === 'photo') return null;
+  const drink = cat === 'drink' || cat === 'water', fat = cat === 'fat', sat = n.satfat || 0;
+  const parts = {
+    energy: fat ? nsPts(sat * 37, NS.energySat) : nsPts(n.kj ?? n.kcal * 4.184, drink ? NS.energyD : NS.energy),
+    sugars: nsPts(n.sugar || 0, drink ? NS.sugarsD : NS.sugars),
+    satfat: fat ? nsPts(n.f ? sat / n.f * 100 : 0, NS.satRatio) : nsPts(sat, NS.satfat),
+    salt: nsPts((n.na || 0) * 2.5 / 1000, NS.salt),
+    sweeteners: drink && (f.additives || []).some(a => SWEETENERS.includes(a)) ? 4 : 0,
+    fv: nsPts(f.fv || 0, drink ? NS.fvD : NS.fv), fiber: nsPts(n.fiber || 0, NS.fiber),
+    protein: Math.min(f.redMeat ? 2 : 7, nsPts(n.p || 0, drink ? NS.proteinD : NS.protein)),
+  };
+  const neg = parts.energy + parts.sugars + parts.satfat + parts.salt + parts.sweeteners;
+  const points = neg - parts.fv - parts.fiber - (drink || cat === 'cheese' || neg < (fat ? 7 : 11) ? parts.protein : 0);
+  const cuts = drink ? [-Infinity, 2, 6, 9] : fat ? [-6, 2, 10, 18] : [0, 2, 10, 18], gi = cat === 'water' ? 0 : (i => i < 0 ? 4 : i)(cuts.findIndex(c => points <= c));
+  return { points, grade: 'abcde'[gi], cat, parts };
+}
+// Yuka's grade-to-points map isn't public. Ours: each grade owns a band of the 60 nutrition points, interpolated by Nutri-Score points.
+const NS_BANDS = { general: [[-17, 0], [1, 2], [3, 10], [11, 18], [19, 55]], fat: [[-17, -6], [-5, 2], [3, 10], [11, 18], [19, 55]], drink: [[0, 0], [-18, 2], [3, 6], [7, 9], [10, 40]] };
+function nsNutrition(ns) {
+  if (ns.cat === 'water') return 60;
+  const gi = 'abcde'.indexOf(ns.grade), [lo, hi] = (NS_BANDS[ns.cat] || NS_BANDS.general)[gi], top = [60, 47, 35, 23, 11][gi], bot = [48, 36, 24, 12, 0][gi];
+  return Math.round(top - Math.max(0, Math.min(1, (ns.points - lo) / (hi - lo || 1))) * (top - bot));
+}
+let ADDS = null, addsP = null;
+function loadAdditives() { return addsP ||= fetch('additives.json').then(r => r.json()).then(d => ADDS = d).catch(e => { addsP = null; throw e; }); }
+const SCORE_LBL = s => s >= 75 ? ['Excellent', 'ex'] : s >= 50 ? ['Good', 'good'] : s >= 25 ? ['Mediocre', 'med'] : ['Bad', 'bad'];
+function healthScore(f, ADD = ADDS || {}) {
+  const ns = f && nutriScore(f); if (!ns) return null;
+  const n = f.n, drink = ns.cat === 'drink' || ns.cat === 'water', p = ns.parts;
+  const fold = c => ADD[c] || !ADD[c.replace(/(\d)[a-z]+$/, '$1')] ? c : c.replace(/(\d)[a-z]+$/, '$1'); // e322i counts as e322
+  const adds = [...new Set((f.additives || []).map(fold))].map(c => ({ code: c, ...(ADD[c] || { name: c.toUpperCase(), risk: 0, why: 'Not rated yet.', src: '' }) }));
+  const cnt = r => adds.filter(a => a.risk === r).length, high = cnt(3) > 0;
+  const nutrition = nsNutrition(ns), additives = high ? 0 : Math.max(0, 30 - 15 * cnt(2) - 6 * cnt(1)), organic = f.organic ? 10 : 0;
+  const capped = high || ns.grade === 'd' || ns.grade === 'e'; // Yuka: a high-risk additive or Nutri-Score D/E caps the score at 49
+  const score = capped ? Math.min(49, nutrition + additives + organic) : nutrition + additives + organic, [label, cls] = SCORE_LBL(score);
+  const negatives = [], positives = [];
+  [['energy', 'Calories', `${Math.round(n.kcal)} kcal`, 10, 'caloric'], ['sugars', 'Sugar', `${r1(n.sugar || 0)} g`, drink ? 10 : 15, 'sugary'], ['satfat', 'Saturated fat', `${r1(n.satfat || 0)} g`, 10, 'fatty'], ['salt', 'Salt', `${r1((n.na || 0) * 2.5 / 1000)} g`, 20, 'salty']].forEach(([k, l, v, max, too]) => {
+    const s = p[k] / max, [q, c] = s < .25 ? ['Low', 'ex'] : s < .5 ? ['Low impact', 'good'] : s < .75 ? ['A bit too ' + too, 'med'] : ['Too ' + too, 'bad'];
+    (s < .5 ? positives : negatives).push({ k, label: l, value: v, q, cls: c, s });
+  });
+  if (p.sweeteners) negatives.push({ k: 'sweeteners', label: 'Sweeteners', value: 'present', q: 'In a drink', cls: 'med', s: .6 });
+  const risky = adds.filter(a => a.risk > 0);
+  if (risky.length) { const worst = Math.max(...risky.map(a => a.risk)); negatives.push({ k: 'additives', label: 'Additives', value: `${risky.length} with ${['', 'limited', 'moderate', 'high'][worst]} risk`, q: '', cls: ['', 'good', 'med', 'bad'][worst], s: worst / 3 + .01 }); }
+  else if (f.src === 'off' || f.ing) positives.push({ k: 'additives', label: 'Additives', value: adds.length ? 'none risky' : 'none', q: '', cls: 'ex', s: 0 });
+  [['protein', 'Protein', `${r1(n.p || 0)} g`, 7], ['fiber', 'Fiber', `${r1(n.fiber || 0)} g`, 5], ['fv', 'Fruits & vegetables', `${Math.round(f.fv || 0)}%`, drink ? 6 : 5]].forEach(([k, l, v, max]) => {
+    const s = p[k] / max; if (s > 0) positives.push({ k, label: l, value: v, q: s >= .6 ? 'Excellent amount' : k === 'fv' ? 'Good quantity' : 'Some', cls: s >= .6 ? 'ex' : 'good', s: -s });
+  });
+  if (organic) positives.push({ k: 'organic', label: 'Organic', value: 'yes', q: '', cls: 'ex', s: -1 });
+  negatives.sort((a, b) => b.s - a.s); positives.sort((a, b) => a.s - b.s);
+  return { score, label, cls, grade: ns.grade, nutrition, additives, organic, limited: !(f.src === 'off' || f.ing), negatives, positives, adds };
 }
 
 // ---------- goal setup ----------
