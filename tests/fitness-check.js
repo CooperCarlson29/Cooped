@@ -106,7 +106,7 @@ window.FIT = (() => {
   async function checkScan() {
     fresh(); setUp(); stubFetch();
     try {
-      saveFood({ name: 'Saved Bar', code: '96385074', src: 'off', n: { kcal: 100, p: 1, c: 1, f: 1 } });
+      saveFood({ name: 'Saved Bar', code: '96385074', src: 'off', sv: 2, n: { kcal: 100, p: 1, c: 1, f: 1 } });
       await onBarcode('96385074'); ok(fetched === 0 && $('#modal').textContent.includes('Saved Bar'), 'known barcode uses My Foods, no network');
       closeModal(true);
       await onBarcode('0123456789012'); ok(Object.values(S.foods).some(f => f.code === '0123456789012') && $('#modal').textContent.includes('Test Bar'), 'OFF hit saved and opened');
@@ -158,10 +158,33 @@ window.FIT = (() => {
     return 'score ok';
   }
 
+  async function checkSheet() {
+    fresh(); setUp(); stubFetch();
+    try {
+      await onBarcode('0123456789012');
+      ok(/\d+\s*\/\s*100/.test($('#modal').textContent) && /Add to diary/.test($('#modal').textContent), 'scan opens the product sheet with a score');
+      ok(S.meals.length === 0, 'scanning does not log food');
+      ok(S.scans.length === 1 && S.scans[0].code === '0123456789012', 'scan saved to history');
+      closeModal(true); await onBarcode('0123456789012'); ok(S.scans.length === 1, 're-scan does not duplicate history');
+      $('#modal').querySelector('button.mag').click(); ok($('#amt'), 'Add to diary opens the amount sheet'); ok($('#modal .sc'), 'amount sheet shows the score dot');
+      closeModal(true);
+      for (let i = 0; i < 120; i++) addScan('9' + String(i).padStart(7, '0'));
+      ok(S.scans.length === 100 && S.scans.at(-1).code === '90000119', 'history capped at 100, newest last');
+      S.scans = [{ code: '0123456789012', t: now() }]; scansSheet(); ok($('#modal').textContent.includes('Test Bar'), 'history lists the product');
+      delScan('0123456789012'); ok(!S.scans.length, 'history entry removed'); closeModal(true);
+      const old = saveFood({ name: 'Old Bar', code: '123456789012', src: 'off', n: { kcal: 250, p: 10, c: 30, f: 9 } });
+      await productSheet(old); ok(S.foods[old].sv === 2 && Array.isArray(S.foods[old].additives), 'phase 1 food re-fetched for score data');
+      const n = fetched; closeModal(true); await productSheet(old); ok(fetched === n, 'and only once'); closeModal(true);
+      FS.q = 'test bar'; ok(resultsHTML().includes('class="sc '), 'search rows show score dots'); FS.q = '';
+      await productSheet({ name: 'Burrito', src: 'ai', n: { kcal: 200, p: 10, c: 20, f: 8 } }); ok(/not rated/i.test($('#modal').textContent), 'AI food shows not rated'); closeModal(true);
+    } finally { restore(); }
+    return 'sheet ok';
+  }
+
   async function all() {
     const out = [];
-    for (const f of [checkMath, checkFoods, checkTab, checkScan, checkScore]) { try { out.push(await f()); } catch (e) { out.push(f.name + ': ' + e.message); } }
+    for (const f of [checkMath, checkFoods, checkTab, checkScan, checkScore, checkSheet]) { try { out.push(await f()); } catch (e) { out.push(f.name + ': ' + e.message); } }
     restore(); fresh(); tab = 'home'; render(); return out;
   }
-  return { checkMath, checkFoods, checkTab, checkScan, checkScore, all };
+  return { checkMath, checkFoods, checkTab, checkScan, checkScore, checkSheet, all };
 })();

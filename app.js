@@ -25,7 +25,7 @@ const DEF = {
   goals: [], tasks: [], log: [], bank: 0, sessions: [], attempts: [], excuses: [], future: [], schedules: [],
   nuclearUntil: 0, focus: null, focusLog: [], contract: null, strict: 3, reports: [], week: null,
   freeUsed: { day: '', min: 0 }, cal: null, plan: null, bankResetAt: 0, unused: [],
-  fit: { setup: false, units: 'us', sex: 'm', age: 0, heightCm: 0, activity: 1.375, goal: 'maintain', rateKg: 0.5, targets: null, manual: false }, foods: {}, meals: [], weights: [],
+  fit: { setup: false, units: 'us', sex: 'm', age: 0, heightCm: 0, activity: 1.375, goal: 'maintain', rateKg: 0.5, targets: null, manual: false }, foods: {}, meals: [], weights: [], scans: [],
 };
 const fill = s => ({ ...structuredClone(DEF), ...s, settings: { ...DEF.settings, ...s.settings }, profile: { ...DEF.profile, ...s.profile }, fit: { ...DEF.fit, ...s.fit } });
 function load() { try { return fill(JSON.parse(localStorage.getItem(KEY)) || {}); } catch { return structuredClone(DEF); } }
@@ -1430,6 +1430,41 @@ function healthScore(f, ADD = ADDS || {}) {
   return { score, label, cls, grade: ns.grade, nutrition, additives, organic, limited: !(f.src === 'off' || f.ing), negatives, positives, adds };
 }
 
+// ---------- product sheet (Yuka-style), scan history ----------
+const RISK = [['No risk', 'ex'], ['Limited risk', 'good'], ['Moderate risk', 'med'], ['High risk', 'bad']];
+function scoreDot(f, big) { const h = healthScore(f); return h ? `<span class="sc ${h.cls}${big ? ' big' : ''}" title="${h.label}"><i></i>${h.score}</span>` : ''; }
+function addScan(code) { S.scans = S.scans.filter(s => s.code !== code); S.scans.push({ code, t: now() }); if (S.scans.length > 100) S.scans = S.scans.slice(-100); save(); }
+let PF = null; // food in the product sheet
+async function productSheet(x) {
+  let f = typeof x === 'string' ? S.foods[x] : x; if (!f) return;
+  if (f.code && f.src === 'off' && !f.sv) { // saved before scores existed: fetch the score data once
+    try { const fr = await offProduct(f.code); if (fr) f = S.foods[saveFood({ ...fr, id: f.id })]; } catch {}
+  }
+  await loadAdditives().catch(() => {});
+  PF = f; const h = healthScore(f), row = x => `<div class="item nrow"><span class="main">${x.label}<span class="meta">${esc(x.q)}</span></span><span class="num dim">${esc(x.value)}</span><i class="dot ${x.cls}"></i></div>`;
+  const why = f.src === 'ai' || f.src === 'photo' ? 'AI estimates have no ingredient list, so they aren’t rated.' : f.cat === 'alcohol' ? 'Alcohol isn’t rated.' : 'Not enough nutrition data to rate this.';
+  modal(`<div class="prod">${f.img ? `<img src="${esc(f.img)}" alt="" referrerpolicy="no-referrer">` : `<span class="noimg">${ic('fitness')}</span>`}<div class="grow"><h3>${esc(f.name)}</h3><p class="meta">${esc([f.brand, SRC[f.src]].filter(Boolean).join(' · '))}</p>
+      ${h ? `<div class="score ${h.cls}"><i></i><b class="num">${h.score}</b><span>/100</span><em>${h.label}</em></div>` : `<p class="dim small">Not rated</p>`}</div></div>
+    ${h ? `${h.limited ? '<p class="dim small">Score from nutrition only (no ingredient list).</p>' : ''}
+    ${h.negatives.length ? `<div class="sec"><span>Negatives</span><span class="dim small">per 100 g</span></div><div class="group">${h.negatives.map(row).join('')}</div>` : ''}
+    ${h.positives.length ? `<div class="sec"><span>Positives</span><span class="dim small">per 100 g</span></div><div class="group">${h.positives.map(row).join('')}</div>` : ''}
+    ${h.adds.length ? `<div class="sec"><span>Additives</span></div><div class="group">${h.adds.map(a => `<button class="item fpick" onclick="addInfo('${a.code}')"><span class="main">${a.code.toUpperCase()} · ${esc(a.name)}<span class="meta">${RISK[a.risk][0]}</span></span><i class="dot ${RISK[a.risk][1]}"></i></button>`).join('')}</div>` : ''}
+    ${f.offCat ? '<div id="alts"></div>' : ''}` : `<p class="dim">${why}</p>`}
+    <button class="mag wide" onclick="amountSheet(PF)">${ic('plus')}Add to diary</button><button class="ghost wide" onclick="closeModal()">Close</button>`);
+  if (h && f.offCat && typeof loadAlts === 'function') loadAlts(f, h.score);
+}
+function addInfo(code) {
+  const a = healthScore(PF).adds.find(x => x.code === code); if (!a) return;
+  modal(`<h3>${code.toUpperCase()} · ${esc(a.name)}</h3><p><span class="dot ${RISK[a.risk][1]}"></span> <b>${RISK[a.risk][0]}</b></p><p>${esc(a.why)}</p>${a.src ? `<p class="meta">Source: ${esc(a.src)}</p>` : ''}
+    <button class="ghost wide" onclick="productSheet(PF)">Back</button>`, { dir: 'fwd' });
+}
+function scansSheet() {
+  const list = [...S.scans].reverse().map(s => [s, Object.values(S.foods).find(f => f.code === s.code)]).filter(r => r[1]);
+  modal(`<h3>Scan history</h3>${list.length ? `<div class="group">${list.map(([s, f]) => `<div class="item"><button class="main fpick" onclick="productSheet('${f.id}')">${esc(f.name)}<span class="meta">${esc(f.brand || SRC[f.src])} · ${new Date(s.t).toLocaleDateString([], { month: 'short', day: 'numeric' })}</span></button>${scoreDot(f)}<span class="acts"><button class="icon" aria-label="Remove ${esc(f.name)}" onclick="delScan('${s.code}')">${ic('trash')}</button></span></div>`).join('')}</div>` : '<p class="dim">Nothing scanned yet.</p>'}
+    <button class="ghost wide" onclick="closeModal()">Close</button>`);
+}
+function delScan(code) { S.scans = S.scans.filter(s => s.code !== code); save(); scansSheet(); }
+
 // ---------- goal setup ----------
 const chipsOf = (id, opts, on) => `<div class="chips" id="${id}">${opts.map(([v, l]) => `<button class="chip${String(v) === String(on) ? ' on' : ''}" data-v="${v}" onclick="chipPick(this)">${l}</button>`).join('')}</div>`;
 const chipVal = id => $(`#${id} .on`)?.dataset.v;
@@ -1472,6 +1507,7 @@ let FS = { q: '', list: [], online: null, ai: null, t: null };
 function foodSearch(q) {
   FS.q = q; FS.online = null; FS.ai = null; clearTimeout(FS.t);
   if (!FOODS) loadFoods().then(() => FS.q && drawResults()).catch(() => {});
+  if (!ADDS) loadAdditives().then(drawResults).catch(() => {});
   if (q.trim().length >= 3) FS.t = setTimeout(async () => {
     const mine = q; FS.online = 'loading'; drawResults();
     try { const r = await offSearch(q); if (FS.q === mine) FS.online = r; } catch (e) { if (FS.q === mine) FS.online = { err: e.message }; }
@@ -1482,7 +1518,7 @@ function foodSearch(q) {
 function drawResults() { const el = $('#fres'); if (el) el.innerHTML = resultsHTML(); }
 function foodRow(f, i) {
   const s = f.servings?.[0];
-  return `<button class="item fpick" onclick="pickFood(${i})"><span class="main">${esc(f.name)}<span class="meta">${[f.brand, SRC[f.src], `${Math.round(f.n.kcal || 0)} kcal / 100 g`, s ? `${esc(s[0])} = ${Math.round((f.n.kcal || 0) * s[1] / 100)} kcal` : ''].filter(Boolean).join(' · ')}</span></span>${ic('plus', 'dim')}</button>`;
+  return `<button class="item fpick" onclick="pickFood(${i})"><span class="main">${esc(f.name)}<span class="meta">${[f.brand, SRC[f.src], `${Math.round(f.n.kcal || 0)} kcal / 100 g`, s ? `${esc(s[0])} = ${Math.round((f.n.kcal || 0) * s[1] / 100)} kcal` : ''].filter(Boolean).join(' · ')}</span></span>${scoreDot(f)}${ic('plus', 'dim')}</button>`;
 }
 function resultsHTML() {
   FS.list = []; const add = arr => arr.map(f => foodRow(f, FS.list.push(f) - 1)).join('');
@@ -1507,7 +1543,8 @@ let AF = null; // food in the amount sheet
 function amountSheet(food) {
   AF = food; const sv = food.servings || [], meal = mealNow();
   const units = [['g', 1, 'g'], ['oz', 28.35, 'oz'], ...sv.map((s, i) => ['s' + i, s[1], s[0]])];
-  modal(`<h3>${esc(food.name)}</h3><p class="meta">${[food.brand, SRC[food.src], food.code ? 'Barcode ' + food.code : ''].filter(Boolean).map(esc).join(' · ')}</p>
+  const dot = scoreDot(food);
+  modal(`<div class="hrow"><h3>${esc(food.name)}</h3>${dot ? `<button class="plain dotbtn" aria-label="Health score" onclick="productSheet(AF)">${dot}</button>` : ''}</div><p class="meta">${[food.brand, SRC[food.src], food.code ? 'Barcode ' + food.code : ''].filter(Boolean).map(esc).join(' · ')}</p>
     <div class="row"><input id="amt" type="number" inputmode="decimal" value="${sv.length ? 1 : 100}" oninput="amtPreview()"><select id="amtu" onchange="amtPreview()">${units.map(([v, g, l], i) => `<option value="${g}"${(sv.length ? i === 2 : i === 0) ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select></div>
     <div class="amtp num" id="amtp"></div>
     ${chipsOf('ameal', Object.entries(MEALS), meal)}
@@ -1572,18 +1609,18 @@ async function onBarcode(code) {
   code = String(code || '').replace(/\D/g, ''); if (code.length < 6) return toast('That barcode looks too short', 3, 'bad');
   stopScan();
   const alt = code.length === 12 ? '0' + code : code.length === 13 && code[0] === '0' ? code.slice(1) : '';
-  const mine = Object.values(S.foods).find(f => f.code === code || (alt && f.code === alt)); if (mine) return amountSheet(mine);
+  const mine = Object.values(S.foods).find(f => f.code === code || (alt && f.code === alt)); if (mine) { addScan(mine.code); return productSheet(mine); }
   modal(`<div class="center"><div class="badge">${ic('scan')}</div><h3>Looking it up…</h3><p class="dim small num">${code}</p></div>`, { lock: true });
   let f = null, err = '';
   try { f = await offProduct(code); } catch (e) { err = e.message; }
-  if (f) { const id = saveFood(f); return amountSheet(S.foods[id]); }
+  if (f) { const id = saveFood(f); addScan(code); return productSheet(id); }
   modal(`<div class="center"><div class="badge">${ic('scan')}</div><h3>${err ? 'Couldn’t look it up' : 'Not in the database yet'}</h3><p class="dim">${err ? esc(err) + ' ' : ''}Snap the nutrition label and the AI will read it. Cooped remembers it next time.</p></div>
     <button class="mag wide" onclick="snapLabel('${code}')">${ic('camera')}Snap the nutrition label</button><button class="ghost wide" onclick="closeModal()">Cancel</button>`);
 }
 async function snapLabel(code) {
   let img; try { img = await takePhoto(1400); } catch (e) { return toast(e.message, 5, 'bad'); }
   modal(`<div class="center"><div class="badge">${ic('camera')}</div><h3>Reading the label…</h3></div>`, { lock: true });
-  try { const id = saveFood(await labelFood(img, code)); amountSheet(S.foods[id]); }
+  try { const id = saveFood(await labelFood(img, code)); addScan(code); productSheet(id); }
   catch (e) { modal(`<div class="center"><h3>Couldn’t read it</h3><p class="dim">${esc(e.message)}</p></div><button class="mag wide" onclick="snapLabel('${code}')">${ic('camera')}Try again</button><button class="ghost wide" onclick="closeModal()">Cancel</button>`); }
 }
 
@@ -1604,7 +1641,7 @@ function fitV() {
   return `<header class="top"><div><p class="eyebrow">${esc(GOALS[F.goal])}</p><h1>Fitness</h1></div></header>
   <section class="hero"><div class="ringwrap" role="button" aria-label="Edit targets" onclick="editTargets()">${ring(d.kcal / T.kcal * 100)}<div class="ringlbl"><b class="num">${Math.abs(left)}</b><span>${left >= 0 ? 'kcal left' : 'kcal over'}</span></div></div>
     <div class="kvs fbars">${healthy ? bar('Protein', d.p, T.p) + bar('Fiber', d.fiber, T.fiber) + bar('Carbs', d.c, T.c) + bar('Fat', d.f, T.f) : bar('Protein', d.p, T.p) + bar('Carbs', d.c, T.c) + bar('Fat', d.f, T.f) + bar('Fiber', d.fiber, T.fiber)}</div></section>
-  <div class="group pad"><div class="row"><input id="fq" placeholder="Search foods or describe a meal" autocomplete="off" value="${esc(FS.q)}" oninput="foodSearch(this.value)"><button class="mag add" aria-label="Scan a barcode" onclick="openScanner()">${ic('scan')}</button></div></div>
+  <div class="group pad"><div class="row"><input id="fq" placeholder="Search foods or describe a meal" autocomplete="off" value="${esc(FS.q)}" oninput="foodSearch(this.value)"><button class="mag add" aria-label="Scan a barcode" onclick="openScanner()">${ic('scan')}</button></div>${S.scans.length ? `<button class="link" onclick="scansSheet()">${ic('clock')}Scan history</button>` : ''}</div>
   <div id="fres">${resultsHTML()}</div>
   ${Object.entries(MEALS).map(([k, l]) => { const ms = today.filter(m => m.meal === k); return ms.length ? `<div class="sec"><span>${l}</span><span class="num dim">${ms.reduce((a, m) => a + m.kcal, 0)} kcal</span></div><div class="group">${ms.map(m => `<div class="item" data-meal="${m.id}"><span class="main">${esc(m.name)}<span class="meta">${m.g} g · ${m.kcal} kcal · P ${m.p} · C ${m.c} · F ${m.f}</span></span><span class="acts"><button class="icon" aria-label="Remove ${esc(m.name)}" onclick="delMeal('${m.id}')">${ic('trash')}</button></span></div>`).join('')}</div>` : ''; }).join('')}
   ${today.length ? '' : '<p class="foot">Nothing logged today. Search, scan a barcode, or describe what you ate.</p>'}

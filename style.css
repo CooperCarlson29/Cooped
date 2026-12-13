@@ -502,3 +502,10 @@ ol.steps{margin:6px 0 4px;padding-left:20px;font-size:14px;color:var(--tx2);line
 .wchart{width:100%;height:72px;margin:8px 0}.wchart circle{fill:var(--tx3)}.wchart polyline{fill:none;stroke:var(--acc);stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 .scanner{position:relative;border-radius:var(--r-md);overflow:hidden;background:#000;aspect-ratio:4/3}.scanner video{width:100%;height:100%;object-fit:cover;display:block}
 .sframe{position:absolute;left:12%;right:12%;top:32%;bottom:32%;border:2px solid var(--acc);border-radius:12px;box-shadow:0 0 0 999px rgba(0,0,0,.35)}
+/* ---------- health score ---------- */
+.sc{--c:#8a8f86;display:inline-flex;align-items:center;gap:5px;font-size:13px;font-weight:700;color:var(--tx);font-variant-numeric:tabular-nums;margin:0 6px;flex:none}.sc i,.dot{width:10px;height:10px;border-radius:50%;background:var(--c);display:inline-block;flex:none}
+.ex{--c:#1fa35c}.good{--c:#8cc63f}.med{--c:#f39c38}.bad{--c:#e5484d}
+.prod{display:flex;gap:14px;align-items:center;margin-bottom:6px}.prod img,.prod .noimg{width:76px;height:76px;border-radius:14px;object-fit:contain;background:#fff;flex:none}.prod .noimg{background:var(--s2);display:flex;align-items:center;justify-content:center;color:var(--tx3)}.prod h3{margin:0}
+.score{display:flex;align-items:baseline;gap:4px;margin-top:6px}.score i{width:14px;height:14px;border-radius:50%;background:var(--c);align-self:center;margin-right:4px}.score b{font-size:28px}.score span{color:var(--tx3)}.score em{font-style:normal;font-weight:600;margin-left:8px;color:var(--c)}
+.nrow .num{margin:0 10px;font-size:14px}.nrow .main{font-weight:500}
+.dotbtn{background:none;padding:4px;margin:0;flex:none}
