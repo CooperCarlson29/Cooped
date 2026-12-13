@@ -282,10 +282,39 @@ window.FIT = (() => {
     return 'adapt ok';
   }
 
+  async function checkCheckin() {
+    fresh(); setUp(); const T0 = { ...S.fit.targets }, wd = new Date().getDay();
+    ok(S.fit.lastCheck === dayKey() && Number.isInteger(S.fit.checkDay) && !checkinDue(), 'setup starts the week, not due today');
+    const fit = { ...S.fit, lastCheck: dayKey(now() - 6 * DAY), checkDay: wd };
+    ok(checkinDue(fit), 'due on check-in day after 6 days');
+    ok(!checkinDue({ ...fit, lastCheck: dayKey(now() - 3 * DAY) }), 'not due within 6 days');
+    ok(checkinDue({ ...fit, lastCheck: dayKey(now() - 9 * DAY), checkDay: (wd + 6) % 7 }), 'missed check-in day is still due');
+    ok(!checkinDue({ ...fit, lastCheck: dayKey(now() - 6 * DAY), checkDay: (wd + 1) % 7 }), 'not due before the check-in weekday');
+    ok(suggestTargets(S.fit, 80, 2600, { kcal: 2209 }).kcal === 2050, 'burn 2600, lose 0.5 kg → 2050');
+    ok(suggestTargets(S.fit, 80, 2600, { kcal: 2600 }).kcal === 2350, '±250 cap');
+    ok(suggestTargets({ ...S.fit, sex: 'f' }, 45, 1100, { kcal: 1300 }).kcal === 1200, 'floor wins over cap');
+    ok(suggestTargets({ ...S.fit, goal: 'maintain', rateKg: 0 }, 80, 2600, { kcal: 2209 }).kcal === 2459, 'goal changed to maintain: capped +250');
+    sim({ seed: 1 }); S.fit.lastCheck = dayKey(now() - 7 * DAY); S.fit.checkDay = wd; save(); go('fitness');
+    ok(/Weekly check-in ready/.test($('#view').textContent), 'check-in card on Fitness');
+    checkinSheet(); const txt = $('#modal').textContent;
+    ok(/You burn about \d/.test(txt) && /lose 1\.1 lb a week/.test(txt) && /Logged \d\/7 days/.test(txt) && !/NaN|undefined/.test(txt), 'sheet copy in lb, no NaN: ' + txt.slice(0, 200));
+    acceptCheckin(); ok(S.fit.targets.kcal !== T0.kcal && S.fit.checks.length === 1 && S.fit.checks[0].accepted && !checkinDue(), 'accept updates targets, logs, not due');
+    S.fit.lastCheck = dayKey(now() - 7 * DAY); S.fit.manual = true; const Tm = { ...S.fit.targets };
+    checkinSheet(); ok(/Keep my custom targets/.test($('#modal').textContent), 'custom targets: keep is the main button');
+    keepCheckin(); ok(S.fit.targets.kcal === Tm.kcal && S.fit.manual && S.fit.checks.at(-1).accepted === false, 'keep leaves targets alone');
+    fresh(); setUp(); S.fit.lastCheck = dayKey(now() - 7 * DAY); S.fit.checkDay = wd; checkinSheet();
+    ok(/7 days/.test($('#modal').textContent) && !/Accept/.test($('#modal').textContent), 'not enough data: explains, no Accept');
+    closeModal(true); fresh(); ok(fill({}).fit.checks !== DEF.fit.checks, 'fit state is not shared with DEF');
+    S = fill({ fit: { setup: true, targets: T0, heightCm: 180, age: 30 } }); ok(S.fit.engine === 'balance' && Array.isArray(S.fit.checks), 'old save loads with defaults');
+    fresh(); setUp(); sim({ seed: 1 }); go('fitness'); toggleIncomplete(dayKey()); ok(S.fit.incomplete[dayKey()] && /Undo/.test($('#view').textContent), 'mark today not complete');
+    S.fit.lastCheck = dayKey(now() - 7 * DAY); S.fit.checkDay = wd; go('home'); ok(/Check-in ready/.test($('#view').textContent), 'Home card says check-in ready');
+    go('fitness'); return 'checkin ok';
+  }
+
   async function all() {
     const out = [];
-    for (const f of [checkMath, checkFoods, checkTab, checkScan, checkScore, checkSheet, checkAlt, checkPhoto, checkAdapt]) { try { out.push(await f()); } catch (e) { out.push(f.name + ': ' + e.message); } }
+    for (const f of [checkMath, checkFoods, checkTab, checkScan, checkScore, checkSheet, checkAlt, checkPhoto, checkAdapt, checkCheckin]) { try { out.push(await f()); } catch (e) { out.push(f.name + ': ' + e.message); } }
     restore(); fresh(); tab = 'home'; render(); return out;
   }
-  return { checkMath, checkFoods, checkTab, checkScan, checkScore, checkSheet, checkAlt, checkPhoto, checkAdapt, all };
+  return { checkMath, checkFoods, checkTab, checkScan, checkScore, checkSheet, checkAlt, checkPhoto, checkAdapt, checkCheckin, all };
 })();

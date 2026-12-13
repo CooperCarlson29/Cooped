@@ -39,6 +39,7 @@ let tab = 'home', G = null, gTok = null, cdTimer = null, ob = 0, draftDays = [0,
   S.sessions = S.sessions.filter(s => s.start > cut); S.attempts = S.attempts.filter(a => a.t > cut);
   S.log = S.log.filter(l => l.t > cut); S.focusLog = S.focusLog.filter(f => f.t > cut);
   S.meals = S.meals.filter(m => m.t > now() - 365 * DAY); const old = dayKey(now() - 365 * DAY); for (const d in S.fit.incomplete) if (d < old) delete S.fit.incomplete[d];
+  if (S.fit.setup) { S.fit.lastCheck ||= dayKey(); S.fit.checkDay ??= new Date().getDay(); } // saves from before check-ins start their first week now
   S.tasks = S.tasks.filter(t => !t.done || t.doneAt > now() - 30 * DAY); save(); })();
 
 const CATS = { gym: ['🏋️', 'Gym'], school: ['📚', 'School'], chores: ['🧹', 'Chores'], work: ['💼', 'Work'], health: ['🥗', 'Health'], other: ['⭐', 'Other'] };
@@ -1620,6 +1621,50 @@ function burnNow(A = adaptData()) {
   return { e1, e2, sd, engine, burn: engine === 'filter' && has ? e2 : e1, enough: b.enough, missing: b.missing, clamped: b.clamped, offer, warn };
 }
 
+// ---------- weekly check-in: targets change only here, only when you tap Accept ----------
+const wdayOf = day => new Date(day + 'T12:00').getDay();
+function nextCheck(fit) {
+  if (!fit.lastCheck) return null;
+  const want = fit.checkDay ?? wdayOf(fit.lastCheck); let d = addDays(fit.lastCheck, 6);
+  while (wdayOf(d) !== want) d = addDays(d, 1);
+  return d;
+}
+const checkinDue = (fit = S.fit, today = dayKey()) => !!(fit.setup && nextCheck(fit) && today >= nextCheck(fit));
+// Built on what you burn, not on whether you hit last week's target; one check-in moves calories 250 at most, the floor always wins.
+function suggestTargets(fit, kg, burn, cur) {
+  const lo = kcalFloor(fit), raw = Math.max(lo, burn + goalDelta(fit));
+  return macrosFor(fit, kg, Math.round(Math.max(lo, Math.min(cur.kcal + 250, Math.max(cur.kcal - 250, raw)))));
+}
+const r10 = x => Math.round(x / 10) * 10, signed = x => (x < 0 ? '−' : '+') + Math.abs(x).toLocaleString();
+const shortDay = day => new Date(day + 'T12:00').toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+let CK = null;
+function checkinSheet(useFast = false) {
+  const F = S.fit, A = adaptData(), k = burnNow(A), burn = useFast ? k.e2 : k.burn, kg = trendOn(A, A.today) ?? latestKg();
+  const week = [...Array(7)].map((_, i) => addDays(A.today, -i)).filter(d => d in A.intake), avgIn = week.length ? Math.round(week.reduce((a, d) => a + A.intake[d], 0) / week.length) : 0;
+  const t0 = trendOn(A, addDays(A.today, -7)), t1 = trendOn(A, A.today), cur = F.targets, next = suggestTargets(F, kg, burn, cur), prev = F.checks.at(-1);
+  CK = { burn, sd: k.sd, engine: useFast ? 'filter' : k.engine, next, from: cur.kcal };
+  const goal = F.goal === 'lose' || F.goal === 'gain' ? `To ${F.goal} ${r1(fromKg(F.rateKg))} ${wUnit()} a week` : 'To keep your weight steady';
+  const hist = F.checks.slice(-4).reverse().map(c => `<div class="item"><span class="main">${shortDay(c.day)}<span class="meta num">${c.burn.toLocaleString()} kcal burned · ${c.accepted ? `${c.from} → ${c.to}` : 'kept'}</span></span></div>`).join('');
+  const body = !k.enough ? `<p class="dim">${esc(k.missing)}. Until then your targets stay as they are.</p><button class="mag wide" onclick="keepCheckin()">OK</button>` : `
+    <p class="amtp">You burn about <b class="num">${r10(burn).toLocaleString()}</b> kcal a day <span class="dim">(± ${r10(k.sd)})</span>${prev ? `<span class="meta num">${signed(r10(burn - prev.burn))} since last check-in</span>` : ''}</p>
+    ${k.clamped ? '<p class="meta">Your numbers look off. Check your logging.</p>' : ''}
+    ${k.warn ? `<div class="group pad"><p class="small">${useFast ? 'Using the faster estimate this week.' : `Your burn may be ${k.e2 < k.e1 ? 'dropping' : 'rising'} faster than the usual estimate shows (${r10(k.e2).toLocaleString()} vs ${r10(k.e1).toLocaleString()}).`}</p>${useFast ? '<button class="ghost wide" onclick="checkinSheet()">Keep the usual one</button>' : '<button class="tint wide" onclick="checkinSheet(true)">Use the faster estimate this week</button>'}</div>` : ''}
+    ${k.offer ? `<div class="group pad"><p class="small">${k.offer === 'filter' ? 'The tracking model has predicted your weight better. Use it for your targets?' : 'The energy balance estimate has predicted your weight better. Go back to it?'}</p><button class="tint wide" onclick="switchEngine('${k.offer}')">Switch</button></div>` : ''}
+    <p>${goal}</p><p class="amtp num">${cur.kcal.toLocaleString()} → <b>${next.kcal.toLocaleString()}</b> kcal</p><p class="meta">P ${next.p} g · C ${next.c} g · F ${next.f} g · Fiber ${next.fiber} g</p>
+    ${F.manual ? '<button class="mag wide" onclick="keepCheckin()">Keep my custom targets</button><button class="tint wide" onclick="acceptCheckin()">Accept</button>' : '<button class="mag wide" onclick="acceptCheckin()">Accept</button><button class="ghost wide" onclick="keepCheckin()">Keep current</button>'}`;
+  modal(`<h3>Weekly check-in</h3>
+    <p class="meta num">Logged ${week.length}/7 days · avg ${avgIn.toLocaleString()} kcal${t0 != null && t1 != null ? ` · trend ${signed(r1(fromKg(t1 - t0)))} ${wUnit()}` : ''}</p>${body}
+    ${hist ? `<div class="sec"><span>Past check-ins</span></div><div class="group">${hist}</div>` : ''}`);
+}
+function logCheck(accepted) {
+  const F = S.fit; F.checks.push({ day: dayKey(), burn: Math.round(CK.burn), sd: Math.round(CK.sd), engine: CK.engine, from: CK.from, to: accepted ? CK.next.kcal : CK.from, accepted });
+  F.checks = F.checks.slice(-52); F.lastCheck = dayKey(); CK = null; save(); closeModal(); render();
+}
+function acceptCheckin() { S.fit.targets = CK.next; S.fit.manual = false; logCheck(true); Sfx.play('success'); toast('New targets set', 2, 'ok'); }
+const keepCheckin = () => logCheck(false);
+function switchEngine(e) { S.fit.engine = e; save(); checkinSheet(); }
+function toggleIncomplete(day) { if (S.fit.incomplete[day]) delete S.fit.incomplete[day]; else S.fit.incomplete[day] = true; save(); render(); }
+
 // ---------- goal setup ----------
 const chipsOf = (id, opts, on) => `<div class="chips" id="${id}">${opts.map(([v, l]) => `<button class="chip${String(v) === String(on) ? ' on' : ''}" data-v="${v}" onclick="chipPick(this)">${l}</button>`).join('')}</div>`;
 const chipVal = id => $(`#${id} .on`)?.dataset.v;
@@ -1636,13 +1681,16 @@ function fitSetup() {
       ${us ? `<label class="grow">Height ft<input id="fft" type="number" inputmode="numeric" value="${f.heightCm ? ft : ''}"></label><label class="grow">in<input id="fin" type="number" inputmode="numeric" value="${f.heightCm ? inch : ''}"></label>` : `<label class="grow">Height cm<input id="fcm" type="number" inputmode="numeric" value="${f.heightCm || ''}"></label>`}</div>
     <label>Weight (${wUnit()})<input id="fkg" type="number" inputmode="decimal" value="${kg ? r1(fromKg(kg)) : ''}"></label>
     <label>Activity<select id="fact">${ACTIVITY.map(([v, l]) => `<option value="${v}"${v === f.activity ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
+    <label>Weekly check-in day</label>${chipsOf('fcheck', ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((l, i) => [i, l]), f.checkDay ?? new Date().getDay())}
+    <label>Calories burned estimate</label>${chipsOf('feng', [['balance', 'Energy balance (steady)'], ['filter', 'Tracking model (faster)']], f.engine)}
     <button class="mag wide" onclick="saveFitSetup()">Save goal</button><button class="ghost wide" onclick="closeModal()">Cancel</button>`);
 }
 function saveFitSetup(v) {
   v ||= { units: S.fit.units, goal: chipVal('fgoal'), rateKg: +chipVal('frate'), sex: chipVal('fsex'), age: +$('#fage').value, activity: +$('#fact').value,
-    heightCm: S.fit.units === 'us' ? ((+$('#fft').value || 0) * 12 + (+$('#fin').value || 0)) * 2.54 : +$('#fcm').value, kg: toKg(+$('#fkg').value) };
+    heightCm: S.fit.units === 'us' ? ((+$('#fft').value || 0) * 12 + (+$('#fin').value || 0)) * 2.54 : +$('#fcm').value, kg: toKg(+$('#fkg').value), checkDay: +chipVal('fcheck'), engine: chipVal('feng') };
   if (!(v.age >= 13 && v.heightCm > 90 && v.kg > 25)) return toast('Fill in age, height and weight', 3, 'bad');
-  Object.assign(S.fit, { units: v.units, sex: v.sex, age: v.age, heightCm: Math.round(v.heightCm), activity: v.activity, goal: v.goal, rateKg: v.goal === 'lose' || v.goal === 'gain' ? v.rateKg : 0, setup: true, manual: false });
+  Object.assign(S.fit, { units: v.units, sex: v.sex, age: v.age, heightCm: Math.round(v.heightCm), activity: v.activity, goal: v.goal, rateKg: v.goal === 'lose' || v.goal === 'gain' ? v.rateKg : 0, setup: true, manual: false,
+    checkDay: Number.isInteger(v.checkDay) ? v.checkDay : S.fit.checkDay ?? new Date().getDay(), engine: v.engine || S.fit.engine, lastCheck: S.fit.lastCheck || dayKey() });
   S.fit.targets = calcTargets(S.fit, v.kg); logWeight(v.kg, true); closeModal(); render(); Sfx.play('success');
 }
 function editTargets() {
@@ -1796,10 +1844,11 @@ function fitV() {
   return `<header class="top"><div><p class="eyebrow">${esc(GOALS[F.goal])}</p><h1>Fitness</h1></div></header>
   <section class="hero"><div class="ringwrap" role="button" aria-label="Edit targets" onclick="editTargets()">${ring(d.kcal / T.kcal * 100)}<div class="ringlbl"><b class="num">${Math.abs(left)}</b><span>${left >= 0 ? 'kcal left' : 'kcal over'}</span></div></div>
     <div class="kvs fbars">${healthy ? bar('Protein', d.p, T.p) + bar('Fiber', d.fiber, T.fiber) + bar('Carbs', d.c, T.c) + bar('Fat', d.f, T.f) : bar('Protein', d.p, T.p) + bar('Carbs', d.c, T.c) + bar('Fat', d.f, T.f) + bar('Fiber', d.fiber, T.fiber)}</div></section>
+  ${checkinDue() ? `<button class="banner" onclick="checkinSheet()"><span><b>Weekly check-in ready</b><span class="meta">See what you burned and your new targets</span></span>${ic('chev')}</button>` : ''}
   <div class="group pad"><div class="row"><input id="fq" placeholder="Search foods or describe a meal" autocomplete="off" value="${esc(FS.q)}" oninput="foodSearch(this.value)"><button class="tint add" aria-label="Photo of a meal" onclick="mealPhoto()">${ic('camera')}</button><button class="mag add" aria-label="Scan a barcode" onclick="openScanner()">${ic('scan')}</button></div>${S.scans.length ? `<button class="link" onclick="scansSheet()">${ic('clock')}Scan history</button>` : ''}</div>
   <div id="fres">${resultsHTML()}</div>
   ${Object.entries(MEALS).map(([k, l]) => { const ms = today.filter(m => m.meal === k); return ms.length ? `<div class="sec"><span>${l}</span><span class="num dim">${ms.reduce((a, m) => a + m.kcal, 0)} kcal</span></div><div class="group">${ms.map(m => `<div class="item" data-meal="${m.id}"><span class="main">${esc(m.name)}<span class="meta">${m.g} g · ${m.kcal} kcal · P ${m.p} · C ${m.c} · F ${m.f}</span></span><span class="acts"><button class="icon" aria-label="Remove ${esc(m.name)}" onclick="delMeal('${m.id}')">${ic('trash')}</button></span></div>`).join('')}</div>` : ''; }).join('')}
-  ${today.length ? '' : '<p class="foot">Nothing logged today. Search, scan a barcode, or describe what you ate.</p>'}
+  ${today.length ? `<p class="foot"><button class="link" onclick="toggleIncomplete(dayKey())">${F.incomplete[dayKey()] ? 'Day marked not complete · Undo' : 'Mark day not complete'}</button></p>` : '<p class="foot">Nothing logged today. Search, scan a barcode, or describe what you ate.</p>'}
   <div class="sec"><span>Weight</span><button class="link" onclick="weightSheet()">${ic('plus')}Log</button></div>
   <div class="group pad">${tr.length ? `<div class="hrow"><span><b class="num">${fmtW(tr.at(-1).t)}</b> <span class="dim">trend</span></span><span class="meta">${tr.length > 1 ? `${rate <= 0 ? '↓' : '↑'} ${r1(Math.abs(fromKg(rate)))} ${wUnit()}/week` : 'Log a few days to see your trend'}</span></div>${weightChart(tr)}<p class="meta">Last weigh-in ${fmtW(tr.at(-1).kg)}</p>` : '<p class="dim">Log your weight most mornings. The trend smooths out water weight.</p>'}</div>
   <div class="sec"><span>Goal</span><button class="link" onclick="fitSetup()">Edit</button></div>
@@ -1809,7 +1858,7 @@ function fitV() {
 
 function fitCard() {
   const T = S.fit.targets, d = dayTotals(dayKey()), left = T.kcal - Math.round(d.kcal);
-  return `<button class="banner" onclick="go('fitness')"><span><b class="num">${Math.abs(left)} kcal ${left >= 0 ? 'left' : 'over'}</b><span class="meta">Protein ${Math.round(d.p)}/${T.p} g · ${S.meals.filter(m => m.day === dayKey()).length ? 'Tap to log more' : 'Log your first meal'}</span></span>${ic('chev')}</button>`;
+  return `<button class="banner" onclick="go('fitness')"><span><b class="num">${Math.abs(left)} kcal ${left >= 0 ? 'left' : 'over'}</b><span class="meta">Protein ${Math.round(d.p)}/${T.p} g · ${checkinDue() ? 'Check-in ready' : S.meals.filter(m => m.day === dayKey()).length ? 'Tap to log more' : 'Log your first meal'}</span></span>${ic('chev')}</button>`;
 }
 
 // ================= init =================
