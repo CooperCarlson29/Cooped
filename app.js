@@ -1571,6 +1571,55 @@ function balanceAt(A, day) {
   return { burn: w * obs + (1 - w) * formula, obs, n, enough: true, missing: '', clamped: obs !== raw, formula };
 }
 
+// Second opinion: a Kalman filter tracks true weight W and daily burn E together. Starting noise values, tune here.
+const KF = { w0: 1, e0sd: 300, qW: 0.05, qE: 50, R: 0.6, inSd: 0.1, unSd: 800 };
+function kalman(A) {
+  const first = A.tr[0]; if (!first) return [];
+  const wk = {}; for (const p of A.tr) wk[p.day] = p.kg;
+  let W = first.kg, E = formulaBurn(A.fit, first.kg), P = [[KF.w0, 0], [0, KF.e0sd ** 2]];
+  const out = [{ day: first.day, E, sd: KF.e0sd, W }];
+  for (let d = addDays(first.day, 1); d <= A.today; d = addDays(d, 1)) {
+    const I = A.intake[addDays(d, -1)], b = I != null ? -1 / 7700 : 0; // unlogged: assume you ate what you burn, weight unchanged
+    if (I != null) W += (I - E) / 7700;
+    const qw = KF.qW ** 2 + (I != null ? KF.inSd * I : KF.unSd) ** 2 / 7700 ** 2, p01 = P[0][1] + b * P[1][1];
+    P = [[P[0][0] + 2 * b * P[0][1] + b * b * P[1][1] + qw, p01], [p01, P[1][1] + KF.qE ** 2]];
+    const z = wk[d];
+    if (z != null) {
+      const s = P[0][0] + KF.R ** 2, k0 = P[0][0] / s, k1 = P[0][1] / s, y = z - W;
+      W += k0 * y; E += k1 * y;
+      P = [[(1 - k0) * P[0][0], (1 - k0) * P[0][1]], [(1 - k0) * P[0][1], P[1][1] - k1 * P[0][1]]];
+    }
+    out.push({ day: d, E, sd: Math.sqrt(P[1][1]), W });
+  }
+  return out;
+}
+const byDay = ks => Object.fromEntries(ks.map(k => [k.day, k]));
+function burnSeries(A, days = 60, ks = kalman(A)) {
+  const m = byDay(ks), out = [];
+  for (let i = days - 1; i >= 0; i--) { const d = addDays(A.today, -i), e1 = balanceAt(A, d).burn, k = m[d]; out.push({ day: d, e1, e2: k ? k.E : e1, sd: k ? k.sd : KF.e0sd }); }
+  return out;
+}
+// Which engine predicts the weight trend 7 days ahead better, over the last 42 days of predictions.
+function contest(A, ks = kalman(A)) {
+  const m = byDay(ks), eB = [], eK = [];
+  for (let i = 48; i >= 7; i--) {
+    const t = addDays(A.today, -i), t7 = addDays(t, 7), w0 = trendOn(A, t), w7 = trendOn(A, t7), b = balanceAt(A, t);
+    if (w0 == null || w7 == null || !b.enough || !m[t]) continue;
+    const pred = E => { let s = 0; for (let j = 0; j < 7; j++) s += A.intake[addDays(t, j)] ?? E; return w0 + (s - 7 * E) / 7700; };
+    eB.push(Math.abs(pred(b.burn) - w7)); eK.push(Math.abs(pred(m[t].E) - w7));
+  }
+  const mae = a => a.length ? a.reduce((x, y) => x + y, 0) / a.length : 0;
+  return { n: eB.length, maeB: mae(eB), maeK: mae(eK) };
+}
+function burnNow(A = adaptData()) {
+  const ks = kalman(A), s = burnSeries(A, 7, ks), b = balanceAt(A, A.today), c = contest(A, ks), last = s.at(-1), has = ks.length > 0;
+  const engine = A.fit.engine === 'filter' ? 'filter' : 'balance', e1 = b.burn, e2 = last.e2, sd = last.sd;
+  const offer = c.n < 20 ? null : engine === 'balance' && c.maeK <= 0.8 * c.maeB ? 'filter' : engine === 'filter' && c.maeB <= 0.8 * c.maeK ? 'balance' : null;
+  const gap = s.map(x => x.e2 - x.e1), mid = gap.reduce((x, y) => x + y, 0) / gap.length; // the 7-day average gap, all on one side
+  const warn = has && b.enough && sd < 250 && Math.abs(mid) > 150 && gap.every(g => Math.sign(g) === Math.sign(mid));
+  return { e1, e2, sd, engine, burn: engine === 'filter' && has ? e2 : e1, enough: b.enough, missing: b.missing, clamped: b.clamped, offer, warn };
+}
+
 // ---------- goal setup ----------
 const chipsOf = (id, opts, on) => `<div class="chips" id="${id}">${opts.map(([v, l]) => `<button class="chip${String(v) === String(on) ? ' on' : ''}" data-v="${v}" onclick="chipPick(this)">${l}</button>`).join('')}</div>`;
 const chipVal = id => $(`#${id} .on`)?.dataset.v;

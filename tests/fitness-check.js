@@ -259,7 +259,26 @@ window.FIT = (() => {
     sim({ seed: 1 }); S.meals.forEach(m => m.kcal = 300); b = balanceAt(adaptData(), dayKey()); // under-logging: weight says ~2100 eaten
     ok(b.clamped && b.burn >= b.formula * 0.65 - 1, 'wild numbers clamped to formula ±35%');
     ok(calcTargets(S.fit, 80, 2600).kcal === 2050, 'calcTargets with burn override: 2600 − 550');
-    //T2
+    // Scored over 20 simulated people: one unlucky week of scale noise shouldn't fail the check.
+    const seeds = [...Array(20)].map((_, i) => i + 1), rms = a => Math.sqrt(a.reduce((x, y) => x + y * y, 0) / a.length), avg = a => a.reduce((x, y) => x + y, 0) / a.length;
+    const runs = (o, f) => seeds.map(seed => { sim({ seed, ...o }); return f(burnNow(), adaptData()); });
+    const st = runs({}, k => [k.e1 - 2600, k.e2 - 2600, k.sd, k.warn, k.offer]);
+    ok(rms(st.map(x => x[0])) <= 80 && rms(st.map(x => x[1])) <= 100, `steady: E1 rms ${Math.round(rms(st.map(x => x[0])))} ≤ 80, E2 rms ${Math.round(rms(st.map(x => x[1])))} ≤ 100`);
+    ok(st.every(x => x[2] > 0 && x[2] < 300), 'filter range is sane');
+    ok(st.filter(x => x[3]).length <= 2 && st.filter(x => x[4]).length <= 2, 'steady: warning and switch offer rarely appear');
+    const d14 = runs({ burn: i => i >= 42 ? 2400 : 2600 }, k => [k.e1 - 2400, k.e2 - 2400]), d28 = runs({ days: 70, burn: i => i >= 42 ? 2400 : 2600 }, k => [k.e1 - 2400, k.e2 - 2400]);
+    ok(avg(d14.map(x => x[1])) < avg(d14.map(x => x[0])), `E2 reacts before E1 at 2 weeks: ${Math.round(avg(d14.map(x => x[1])))} vs ${Math.round(avg(d14.map(x => x[0])))}`);
+    ok(avg(d28.map(x => x[1])) <= 40 && avg(d28.map(x => x[1])) < avg(d28.map(x => x[0])), `E2 has caught the drop by 4 weeks: ${Math.round(avg(d28.map(x => x[1])))} off`);
+    const big = runs({ days: 63, burn: i => i >= 42 ? 2000 : 2600 }, k => k.warn).filter(Boolean).length;
+    ok(big >= 10, `early warning on a big burn drop (${big}/20)`);
+    const off = runs({ days: 84, burn: i => i >= 42 ? 2000 : 2600 }, k => k.offer === 'filter').filter(Boolean).length;
+    ok(off >= 5, `switch offer when the filter predicts better (${off}/20)`);
+    sim({ seed: 1, burn: i => i >= 42 ? 2400 : 2600 }); ok(burnSeries(adaptData(), 14).every(x => isFinite(x.e1) && isFinite(x.e2) && isFinite(x.sd)), 'series has no NaN');
+    const c = contest(adaptData()); ok(c.n >= 20 && isFinite(c.maeK) && isFinite(c.maeB), 'contest scores ≥ 20 days');
+    sim({ seed: 2, skip: i => i >= 30 && i < 37 }); const ks = kalman(adaptData()), at = d => ks.find(x => x.day === dayKey(now() - d * DAY)).E;
+    ok(Math.abs(at(19) - at(26)) < 200, '7-day logging gap: E2 moves < 200');
+    ok(isFinite(balanceAt(adaptData(), dayKey(now() - 20 * DAY)).burn), 'E1 finite right after the gap');
+    fresh(); setUp(); ok(kalman(adaptData()).length === 1 && isFinite(burnNow().e2), 'one weigh-in: filter starts, no NaN');
     return 'adapt ok';
   }
 
