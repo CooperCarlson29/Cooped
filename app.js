@@ -1473,7 +1473,7 @@ async function offAlternatives(f, cur) {
   const get = async (cat, us) => {
     const r = await offGet(`https://search.openfoodfacts.org/search?q=${encodeURIComponent(`categories:"${cat}"${us ? ' AND countries:"en:united-states"' : ''}`)}&sort_by=nutriscore_score&page_size=16&fields=code,product_name`);
     if (!r.ok) throw Error('busy');
-    const codes = [...new Set(((await r.json()).hits || []).map(h => h.code).filter(c => c && c !== f.code))].slice(0, 12);
+    const codes = [...new Set(((await r.json()).hits || []).map(h => h.code).filter(c => c && c !== f.code))].slice(0, 8); // product reads are limited to ~100/min
     return (await Promise.all(codes.map(c => offProduct(c).catch(() => null)))).filter(Boolean);
   };
   const seen = new Set([f.name.toLowerCase()]), out = [], cats = f.offCats?.length ? f.offCats : [f.offCat]; let any = false;
